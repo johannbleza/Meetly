@@ -5,6 +5,8 @@ import SwiftUI
 /// tabs, and a floating "Resume" + "Ask about this meeting…" bar at the bottom.
 struct SessionDetailView: View {
     let session: MeetingSession
+    /// Being recorded or summarized right now: it's edited once that's done.
+    var isInUse = false
     var onContinue: (() -> Void)?
     var onArchive: (() -> Void)?
     var onUnarchive: (() -> Void)?
@@ -37,6 +39,14 @@ struct SessionDetailView: View {
     @State private var loadedTranscriptSessionID: UUID?
     @State private var didCopyTranscript = false
     @State private var isEditingTitle = false
+    @State private var isEditingSummary = false
+    /// The summary editor opens with a new, empty action item ("Add Item").
+    @State private var editorAddsActionItem = false
+    @State private var isEditingTranscript = false
+    /// Edited transcript text by segment, saved on Done.
+    @State private var transcriptDrafts: [PersistentIdentifier: String] = [:]
+    @State private var deletedSegmentIDs: Set<PersistentIdentifier> = []
+    @State private var transcriptEditSession = UUID()
     @FocusState private var isSearchFocused: Bool
 
     private static let columnWidth = AppTheme.pageMaxWidth
@@ -109,6 +119,8 @@ struct SessionDetailView: View {
             loadTranscriptRows()
         }
         .onChange(of: session.id) { _, _ in
+            isEditingSummary = false
+            cancelTranscriptEdits()
             configureControllers()
             questionText = ""
             searchText = ""
@@ -260,7 +272,19 @@ struct SessionDetailView: View {
 
     @ViewBuilder
     private var summaryTab: some View {
-        if let summary = session.summary {
+        if isEditingSummary, !isSearching, let summary = session.summary {
+            SummaryEditor(summary: summary, startsWithNewActionItem: editorAddsActionItem) {
+                isEditingSummary = false
+                loadTranscriptRows()
+            }
+        } else {
+            summaryContent
+        }
+    }
+
+    @ViewBuilder
+    private var summaryContent: some View {
+        if let summary = session.summary, !summary.summaryText.isEmpty {
             if !isSearching || KeywordHighlighter.matches(summary.summaryText, query: keywordQuery) {
                 HighlightedText(text: summary.summaryText, query: keywordQuery, font: .system(size: 15))
                     .lineSpacing(5)
@@ -279,7 +303,9 @@ struct SessionDetailView: View {
                 items: matchingActionItems,
                 controller: actionItemsController,
                 highlightQuery: keywordQuery,
-                isSearching: isSearching
+                isSearching: isSearching,
+                isEdited: session.summary?.editedAt != nil,
+                onAddItem: { beginEditingSummary(addingActionItem: true) }
             )
         }
 
@@ -301,9 +327,20 @@ struct SessionDetailView: View {
         }
 
         if !isSearching, let summary = session.summary {
-            SummaryFooter(generatedAt: summary.generatedAt, controller: summaryController)
-                .padding(.top, 32)
+            SummaryFooter(
+                generatedAt: summary.generatedAt,
+                editedAt: summary.editedAt,
+                controller: summaryController,
+                onEdit: { beginEditingSummary(addingActionItem: false) }
+            )
+            .padding(.top, 32)
         }
+    }
+
+    private func beginEditingSummary(addingActionItem: Bool) {
+        guard session.summaryForEditing() != nil else { return }
+        editorAddsActionItem = addingActionItem
+        isEditingSummary = true
     }
 
     // MARK: Transcript tab
@@ -316,22 +353,85 @@ struct SessionDetailView: View {
                 .font(.system(size: 14))
                 .foregroundStyle(AppTheme.textSecondary)
         } else {
-            HStack {
+            HStack(spacing: 8) {
                 Spacer()
-                DetailPillButton(
-                    title: didCopyTranscript ? "Copied" : "Copy full transcript",
-                    systemImage: didCopyTranscript ? "checkmark" : "doc.on.doc",
-                    isSubtle: true,
-                    action: copyTranscript
-                )
+                if isEditingTranscript {
+                    DetailPillButton(title: "Cancel", isSubtle: true, action: cancelTranscriptEdits)
+                        .keyboardShortcut(.cancelAction)
+                    DetailPillButton(title: "Done", systemImage: "checkmark", isProminent: true, action: saveTranscriptEdits)
+                        .keyboardShortcut("s", modifiers: .command)
+                } else {
+                    if !isSearching {
+                        DetailPillButton(title: "Edit", systemImage: "pencil", isSubtle: true) {
+                            transcriptDrafts = [:]
+                            deletedSegmentIDs = []
+                            transcriptEditSession = UUID()
+                            isEditingTranscript = true
+                        }
+                        .disabled(isMeetingInUse)
+                        .help(isMeetingInUse ? "Stop recording to edit the transcript" : "Edit the transcript")
+                    }
+                    DetailPillButton(
+                        title: didCopyTranscript ? "Copied" : "Copy full transcript",
+                        systemImage: didCopyTranscript ? "checkmark" : "doc.on.doc",
+                        isSubtle: true,
+                        action: copyTranscript
+                    )
+                }
             }
             .padding(.bottom, 4)
 
-            ForEach(rows) { row in
-                TranscriptRowView(row: row)
-                    .equatable()
+            if isEditingTranscript {
+                // Their own IDs: a lazy stack keyed by the same IDs kept showing the plain rows.
+                // Keyed by edit session too, or a second edit reused the first one's fields and text.
+                ForEach(rows.filter { !deletedSegmentIDs.contains($0.id) }.map { EditRow(session: transcriptEditSession, row: $0) }) { entry in
+                    let row = entry.row
+                    TranscriptLineEditor(
+                        speakerLabel: row.speaker.label,
+                        elapsedText: row.elapsedText,
+                        text: Binding(
+                            get: { transcriptDrafts[row.id] ?? row.text },
+                            set: { text in
+                                // A field from an earlier edit writes its text back as it goes away.
+                                guard isEditingTranscript, entry.session == transcriptEditSession else { return }
+                                transcriptDrafts[row.id] = text
+                            }
+                        ),
+                        onDelete: { deletedSegmentIDs.insert(row.id) }
+                    )
+                }
+            } else {
+                ForEach(rows) { row in
+                    TranscriptRowView(row: row)
+                        .equatable()
+                }
             }
         }
+    }
+
+    private var isMeetingInUse: Bool { isInUse }
+
+    private func cancelTranscriptEdits() {
+        isEditingTranscript = false
+        transcriptDrafts = [:]
+        deletedSegmentIDs = []
+    }
+
+    private func saveTranscriptEdits() {
+        // Fields write their text back as they go away: stop listening before saving.
+        let drafts = transcriptDrafts
+        let deleted = deletedSegmentIDs
+        isEditingTranscript = false
+        for segment in session.segments {
+            let id = segment.persistentModelID
+            if deleted.contains(id) {
+                session.deleteSegment(segment)
+            } else if let draft = drafts[id] {
+                session.setText(draft, of: segment)
+            }
+        }
+        cancelTranscriptEdits()
+        loadTranscriptRows()
     }
 
     private func copyTranscript() {
@@ -705,7 +805,9 @@ private struct EmptySummaryCard: View {
 
 private struct SummaryFooter: View {
     let generatedAt: Date
+    let editedAt: Date?
     let controller: MeetingSummaryController?
+    let onEdit: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -715,14 +817,17 @@ private struct SummaryFooter: View {
                     .foregroundStyle(AppTheme.danger)
             }
             HStack(spacing: 10) {
-                Text("Summary generated \(generatedAt.formatted(.relative(presentation: .named)))")
+                Text(footerText)
                     .font(.system(size: 12))
                     .foregroundStyle(AppTheme.textSecondary)
+                DetailPillButton(title: "Edit", systemImage: "pencil", action: onEdit)
+                    .disabled(controller?.isGenerating ?? false)
                 if let controller {
                     GenerateButton(
                         title: "Regenerate",
                         isGenerating: controller.isGenerating,
                         isEnabled: controller.canGenerate,
+                        confirmation: editedAt == nil ? nil : "Regenerating replaces the summary, key points and action items, including your edits.",
                         onStop: controller.cancel
                     ) {
                         controller.start()
@@ -730,6 +835,13 @@ private struct SummaryFooter: View {
                 }
             }
         }
+    }
+
+    private var footerText: String {
+        if let editedAt {
+            return "Summary edited \(editedAt.formatted(.relative(presentation: .named)))"
+        }
+        return "Summary generated \(generatedAt.formatted(.relative(presentation: .named)))"
     }
 }
 
@@ -739,22 +851,39 @@ private struct GenerateButton: View {
     let isGenerating: Bool
     var isProminent = false
     let isEnabled: Bool
+    /// Asked first, when generating would replace something the user wrote.
+    var confirmation: String?
     let onStop: () -> Void
     let action: () -> Void
 
     @State private var isHovered = false
+    @State private var isConfirming = false
 
     var body: some View {
         DetailPillButton(
             title: isGenerating ? (isHovered ? "Stop Generating" : "Generating…") : title,
             systemImage: isGenerating && isHovered ? "stop.fill" : "text.append",
             isProminent: isProminent,
-            action: isGenerating ? onStop : action
+            action: isGenerating ? onStop : start
         )
         .onHover { isHovered = $0 }
+        .confirmationDialog("Replace your edits?", isPresented: $isConfirming) {
+            Button("\(title)", role: .destructive, action: action)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(confirmation ?? "")
+        }
         .disabled(!isEnabled && !isGenerating)
         .opacity(isEnabled || isGenerating ? 1 : 0.5)
         .help(isGenerating ? "Stop generating" : "")
+    }
+
+    private func start() {
+        if confirmation != nil {
+            isConfirming = true
+        } else {
+            action()
+        }
     }
 }
 
@@ -763,6 +892,8 @@ private struct SessionActionItemsSection: View {
     let controller: ActionItemsController?
     var highlightQuery: String = ""
     var isSearching: Bool = false
+    var isEdited = false
+    var onAddItem: (() -> Void)?
 
     var body: some View {
         SummarySectionHeading(title: "Action Items")
@@ -787,13 +918,20 @@ private struct SessionActionItemsSection: View {
                         .font(.system(size: 12))
                         .foregroundStyle(AppTheme.danger)
                 }
-                GenerateButton(
-                    title: items.isEmpty ? "Generate Action Items" : "Regenerate Action Items",
-                    isGenerating: controller.isGenerating,
-                    isEnabled: controller.canGenerate,
-                    onStop: controller.cancel
-                ) {
-                    controller.start()
+                HStack(spacing: 8) {
+                    if let onAddItem {
+                        DetailPillButton(title: "Add Item", systemImage: "plus", action: onAddItem)
+                            .disabled(controller.isGenerating)
+                    }
+                    GenerateButton(
+                        title: items.isEmpty ? "Generate Action Items" : "Regenerate Action Items",
+                        isGenerating: controller.isGenerating,
+                        isEnabled: controller.canGenerate,
+                        confirmation: isEdited && !items.isEmpty ? "Regenerating replaces the action items, including the ones you added or changed." : nil,
+                        onStop: controller.cancel
+                    ) {
+                        controller.start()
+                    }
                 }
             }
         }
@@ -819,6 +957,13 @@ private struct TranscriptRowModel: Identifiable, Equatable {
             highlightQuery: query
         )
     }
+}
+
+/// A transcript row in the editor, keyed apart from the plain rows and from earlier edits.
+private struct EditRow: Identifiable {
+    let session: UUID
+    let row: TranscriptRowModel
+    var id: String { "\(session)-\(row.id.hashValue)" }
 }
 
 private struct TranscriptRowView: View, Equatable {

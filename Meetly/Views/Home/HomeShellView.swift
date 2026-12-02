@@ -226,6 +226,7 @@ struct HomeShellView: View {
         } else if let openSession {
             SessionDetailView(
                 session: openSession,
+                isInUse: sessionManager.isInUse(openSession),
                 onContinue: sessionManager.state == .idle ? {
                     Task { await sessionManager.continueMeeting(openSession) }
                 } : nil,

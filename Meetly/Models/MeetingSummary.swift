@@ -8,6 +8,9 @@ final class MeetingSummary {
     @Relationship(deleteRule: .cascade, inverse: \ActionItem.summary)
     var actionItems: [ActionItem]
     var generatedAt: Date
+    /// Set when the user edits the summary, key points or action items by hand, so regenerating
+    /// asks before replacing their changes. Optional so existing stores migrate.
+    var editedAt: Date?
     var session: MeetingSession?
 
     init(

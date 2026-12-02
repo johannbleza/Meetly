@@ -89,6 +89,7 @@ final class MeetingSummaryController {
             existing.summaryText = output.summary
             existing.keyPoints = output.keyPoints
             existing.generatedAt = .now
+            existing.editedAt = nil
             summary = existing
         } else {
             summary = MeetingSummary(
