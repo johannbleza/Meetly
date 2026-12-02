@@ -7,6 +7,8 @@ final class ActionItem {
     var text: String
     var isCompleted: Bool
     var sortOrder: Int
+    /// The reminder made from it in Reminders (`RemindersExporter`), so it isn't added twice.
+    var reminderID: String?
     var summary: MeetingSummary?
 
     init(

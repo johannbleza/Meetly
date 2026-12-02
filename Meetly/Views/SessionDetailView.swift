@@ -845,9 +845,14 @@ private struct MeetingShareButton: View {
                     MeetingMarkdownExporter.copyToPasteboard(MeetingMarkdownExporter.transcriptText(for: session))
                 }
                 .disabled(session.segments.isEmpty)
-                if let onExport {
-                    Button("Export as Markdown…", action: onExport)
+                if onExport != nil {
+                    Menu("Export") { ExportMenuItems(session: session) }
                 }
+                Divider()
+                Button("Send Summary to Notes") { MeetingSendActions.sendToNotes(session) }
+                    .disabled(session.summary == nil)
+                Button("Add Action Items to Reminders") { MeetingSendActions.sendToReminders(session) }
+                    .disabled(RemindersExporter.pendingItems(of: session).isEmpty)
                 if onArchive != nil || onUnarchive != nil || onDelete != nil {
                     Divider()
                 }

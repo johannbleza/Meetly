@@ -289,7 +289,7 @@ extension View {
             if let onTogglePin = actions.onTogglePin {
                 Button(PinStaging.shared.shows(session) ? "Unpin" : "Pin", action: onTogglePin)
             }
-            Button("Export as Markdown…", action: actions.onExport)
+            Menu("Export") { ExportMenuItems(session: session) }
             if let onUnarchive = actions.onUnarchive {
                 Button("Unarchive", action: onUnarchive)
             }

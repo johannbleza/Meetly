@@ -156,7 +156,7 @@ enum MeetingMarkdownExporter {
         alert.runModal()
     }
 
-    private static func suggestedFilename(for session: MeetingSession) -> String {
+    static func suggestedFilename(for session: MeetingSession, extension fileExtension: String = "md") -> String {
         let base = session.title?.trimmingCharacters(in: .whitespacesAndNewlines)
         let name: String
         if let base, !base.isEmpty {
@@ -167,6 +167,6 @@ enum MeetingMarkdownExporter {
         let sanitized = name
             .replacingOccurrences(of: "/", with: "-")
             .replacingOccurrences(of: ":", with: "-")
-        return "\(sanitized).md"
+        return "\(sanitized).\(fileExtension)"
     }
 }

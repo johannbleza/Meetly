@@ -160,6 +160,23 @@ struct HomeShellView: View {
                     if let error = store.lastError { throw E2EError(error) }
                     return SpeakerModelStore.installedFolder?.path
                 }
+                // exportDoc:<meeting id>,<markdown|pdf|word>,<path>
+                E2EDriver.shared.register("exportDoc") { [modelContext] argument in
+                    let parts = argument.split(separator: ",", maxSplits: 2).map(String.init)
+                    guard parts.count == 3, let id = UUID(uuidString: parts[0]), let format = MeetingDocumentExporter.Format(rawValue: parts[1]),
+                          let session = try modelContext.fetch(FetchDescriptor<MeetingSession>(predicate: #Predicate { $0.id == id })).first
+                    else { throw E2EError("bad arguments") }
+                    try MeetingDocumentExporter.write(session, as: format, to: URL(fileURLWithPath: parts[2]))
+                    return parts[2]
+                }
+                // sendPlan:<meeting id>: what Notes and Reminders would get, without sending.
+                E2EDriver.shared.register("sendPlan") { [modelContext] argument in
+                    guard let id = UUID(uuidString: argument),
+                          let session = try modelContext.fetch(FetchDescriptor<MeetingSession>(predicate: #Predicate { $0.id == id })).first
+                    else { throw E2EError("bad arguments") }
+                    let reminders = RemindersExporter.pendingItems(of: session).map(\.text).joined(separator: " / ")
+                    return "notes: \(AppleNotesExporter.html(for: session)) || reminders: \(reminders)"
+                }
                 // import:<file path>
                 E2EDriver.shared.register("import") { [modelContext, sessionManager] argument in
                     guard let id = await TranscriptionJobs.shared.importFile(URL(fileURLWithPath: argument), modelContext: modelContext) else {
