@@ -211,6 +211,8 @@ struct SessionDetailView: View {
                 AttendeesLine(attendees: session.attendees)
                     .opacity(hero == nil ? 1 : 0)
             }
+            MeetingTagsRow(session: session)
+                .opacity(hero == nil ? 1 : 0)
         }
     }
 

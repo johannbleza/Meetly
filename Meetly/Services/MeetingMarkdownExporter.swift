@@ -45,6 +45,10 @@ enum MeetingMarkdownExporter {
             lines.append("Invited: " + session.attendees.joined(separator: ", "))
             lines.append("")
         }
+        if !session.tagList.isEmpty {
+            lines.append("Tags: " + session.tagList.map { "#" + $0 }.joined(separator: " "))
+            lines.append("")
+        }
 
         let summary = summaryMarkdown(for: session)
         if !summary.isEmpty {

@@ -26,6 +26,8 @@ final class MeetingSession {
     var attendeesJSON: String?
     /// The summary template for this meeting (`SummaryTemplate`), when not the app's default.
     var summaryTemplate: String?
+    /// The user's tags, in the order added (`MeetingTags`). Optional so existing stores migrate.
+    var tags: [String]?
     var isArchived: Bool?
     var archivedAt: Date?
     /// Set while the meeting is pinned to the top of the meetings list.

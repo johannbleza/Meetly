@@ -33,6 +33,7 @@ nonisolated enum MeetingSearchIndex {
     static func matches(_ session: MeetingSession, needle: String, index: Index?) -> Bool {
         guard !needle.isEmpty else { return true }
         if session.displayTitle.lowercased().contains(needle) { return true }
+        if session.tagList.contains(where: { $0.lowercased().contains(needle) }) { return true }
         return index?[session.id]?.contains(needle) ?? false
     }
 
@@ -42,6 +43,7 @@ nonisolated enum MeetingSearchIndex {
             parts.append(summary.summaryText)
             parts.append(contentsOf: summary.keyPoints)
             parts.append(contentsOf: summary.actionItems.map(\.text))
+            parts.append(contentsOf: summary.decisionList + summary.openQuestionList)
         }
         parts.append(contentsOf: session.segments.map(\.text))
         // A separator that can't appear in a typed query keeps matches from spanning parts.

@@ -46,6 +46,8 @@ struct MeetingsHomeView: View {
     @State private var layoutForward = true
     @State private var showDeleteAllConfirmation = false
     @State private var isImportTargeted = false
+    /// Shows only meetings with this tag, on both Meetings and Archived.
+    @State private var tagFilter: String?
 
     private static let columnWidth = AppTheme.pageMaxWidth
     /// Meetings rendered eagerly at the top of the list (whole day groups until this many). The
@@ -55,7 +57,13 @@ struct MeetingsHomeView: View {
     private static let eagerMeetingCount = 30
 
     private func sessions(for page: MeetingListFilter) -> [MeetingSession] {
-        page == .archived ? archivedSessions : activeSessions
+        let all = page == .archived ? archivedSessions : activeSessions
+        guard let tagFilter else { return all }
+        return all.filter { $0.hasTag(tagFilter) }
+    }
+
+    private var allTags: [String] {
+        MeetingTags.all(in: activeSessions + archivedSessions)
     }
 
     var body: some View {
@@ -211,7 +219,7 @@ struct MeetingsHomeView: View {
 
     private var pinnedSessions: [MeetingSession] {
         activeSessions
-            .filter(\.isPinned)
+            .filter { $0.isPinned && (tagFilter.map($0.hasTag) ?? true) }
             .sorted { ($0.pinnedAt ?? .distantPast) > ($1.pinnedAt ?? .distantPast) }
     }
 
@@ -274,6 +282,7 @@ struct MeetingsHomeView: View {
     /// The Meetings / Archived filter and the list / grid / calendar switch.
     private var listControls: some View {
         HStack(spacing: 10) {
+            tagFilterControl
             AppSegmentedControl(
                 selection: $filter,
                 segments: [
@@ -295,6 +304,47 @@ struct MeetingsHomeView: View {
             .zIndex(1)
         }
         .fixedSize()
+    }
+
+    /// "Tag ▾" while no tag is picked; "#design ×" while one is. Hidden until a meeting has a tag.
+    @ViewBuilder
+    private var tagFilterControl: some View {
+        let tags = allTags
+        if let tagFilter {
+            Button {
+                withAnimation(AppMotion.resolved(AppMotion.content)) { self.tagFilter = nil }
+            } label: {
+                HStack(spacing: 5) {
+                    Text("#" + tagFilter).lineLimit(1)
+                    Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
+                }
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(AppTheme.accent)
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .background(Capsule().fill(AppTheme.accent.opacity(0.12)))
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .clickableCursor()
+            .help("Show all meetings")
+        } else if !tags.isEmpty {
+            Menu {
+                ForEach(tags, id: \.self) { tag in
+                    Button("#" + tag) {
+                        withAnimation(AppMotion.resolved(AppMotion.content)) { tagFilter = tag }
+                    }
+                }
+            } label: {
+                DetailPillLabel(title: "Tag", systemImage: "number", isSubtle: true, trailingChevron: true)
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .clickableCursor()
+            .help("Show only meetings with a tag")
+        }
     }
 
     /// Sets the slide direction first, then switches the layout, so the old layout leaves

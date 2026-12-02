@@ -187,6 +187,11 @@ struct HomeShellView: View {
                     let titles = library.sourceIDs.compactMap { id in sessions.first { $0.id == id }?.displayTitle }
                     return "\(library.answer) || sources: \(titles.joined(separator: " / "))"
                 }
+                // homePage: back to the meetings list.
+                E2EDriver.shared.register("homePage") { _ in
+                    transitionPage(.back) { navigate(to: .home) }
+                    return nil
+                }
                 // import:<file path>
                 E2EDriver.shared.register("import") { [modelContext, sessionManager] argument in
                     guard let id = await TranscriptionJobs.shared.importFile(URL(fileURLWithPath: argument), modelContext: modelContext) else {
@@ -233,6 +238,7 @@ struct HomeShellView: View {
                 showDeleteConfirmation = newValue != nil
             }
             .meetingRenameAlert()
+        .meetingTagAlert()
             .alert("Delete meeting?", isPresented: $showDeleteConfirmation) {
                 Button("Cancel", role: .cancel) {
                     sessionPendingDelete = nil

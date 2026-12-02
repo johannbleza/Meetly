@@ -213,6 +213,9 @@ struct MeetingChips: View {
                     background: AppTheme.accentSoft
                 )
             }
+            ForEach(session.tagList.prefix(3), id: \.self) { tag in
+                MeetingChip(text: "#" + tag, foreground: AppTheme.accent, background: AppTheme.accent.opacity(0.1))
+            }
         }
     }
 }
@@ -286,6 +289,7 @@ extension View {
             }
             Divider()
             Button("Rename…") { MeetingRenamer.shared.begin(session) }
+            TagsMenu(session: session)
             if let onTogglePin = actions.onTogglePin {
                 Button(PinStaging.shared.shows(session) ? "Unpin" : "Pin", action: onTogglePin)
             }

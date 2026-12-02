@@ -136,6 +136,9 @@ enum MeetingDocumentExporter {
         if !session.attendees.isEmpty {
             add("Invited: " + session.attendees.joined(separator: ", "), font: body, color: muted, style: paragraph(after: 2))
         }
+        if !session.tagList.isEmpty {
+            add("Tags: " + session.tagList.map { "#" + $0 }.joined(separator: " "), font: body, color: muted, style: paragraph(after: 2))
+        }
 
         if let summary = session.summary {
             if !summary.summaryText.isEmpty {
