@@ -177,6 +177,16 @@ struct HomeShellView: View {
                     let reminders = RemindersExporter.pendingItems(of: session).map(\.text).joined(separator: " / ")
                     return "notes: \(AppleNotesExporter.html(for: session)) || reminders: \(reminders)"
                 }
+                // askAll:<question>: asks about all meetings; prints the answer and the meetings given.
+                E2EDriver.shared.register("askAll") { [modelContext] argument in
+                    let sessions = try modelContext.fetch(FetchDescriptor<MeetingSession>(sortBy: [SortDescriptor(\.startedAt, order: .reverse)]))
+                    let library = LibraryQuestionController()
+                    library.ask(argument, sessions: sessions)
+                    while library.isAnswering { try await Task.sleep(for: .milliseconds(200)) }
+                    if let error = library.errorMessage { throw E2EError(error) }
+                    let titles = library.sourceIDs.compactMap { id in sessions.first { $0.id == id }?.displayTitle }
+                    return "\(library.answer) || sources: \(titles.joined(separator: " / "))"
+                }
                 // import:<file path>
                 E2EDriver.shared.register("import") { [modelContext, sessionManager] argument in
                     guard let id = await TranscriptionJobs.shared.importFile(URL(fileURLWithPath: argument), modelContext: modelContext) else {

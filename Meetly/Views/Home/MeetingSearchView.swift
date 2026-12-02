@@ -24,6 +24,7 @@ struct MeetingSearchView: View {
     @State private var selection = SearchSelection()
     @State private var keyMonitor = SearchKeyMonitor()
     @State private var didReportLayout = false
+    @State private var library = LibraryQuestionController()
 
     private static let recentLimit = 8
 
@@ -49,9 +50,18 @@ struct MeetingSearchView: View {
                 }
                 .padding(.bottom, 22)
 
-            resultsSection(results: results)
-                .opacity(isRevealed ? 1 : 0)
-                .offset(y: isRevealed ? 0 : -6)
+            Group {
+                if library.question != nil {
+                    LibraryAnswerCard(library: library, sessions: sessions, open: { actions($0).onOpen() })
+                        .padding(.bottom, 18)
+                } else if !search.text.trimmingCharacters(in: .whitespaces).isEmpty {
+                    AskLibraryRow(question: search.text, action: askLibrary)
+                        .padding(.bottom, 14)
+                }
+                resultsSection(results: results)
+            }
+            .opacity(isRevealed ? 1 : 0)
+            .offset(y: isRevealed ? 0 : -6)
         }
         .frame(maxWidth: 760, alignment: .leading)
         .padding(.horizontal, 32)
@@ -66,7 +76,7 @@ struct MeetingSearchView: View {
         }
         .onAppear {
             let selection = selection
-            keyMonitor.start(moveSelection: { selection.move(by: $0) }, escape: handleEscape)
+            keyMonitor.start(moveSelection: { selection.move(by: $0) }, escape: handleEscape, ask: askLibrary)
         }
         .onDisappear { keyMonitor.stop() }
         .onChange(of: focusRequest) { _, _ in isFieldFocused = true }
@@ -182,9 +192,16 @@ struct MeetingSearchView: View {
         return count == 1 ? "1 meeting" : "\(count) meetings"
     }
 
-    /// Esc clears the query; with nothing typed it leaves search mode.
+    /// ⌘Return: asks the AI about all meetings instead of opening the selected one.
+    private func askLibrary() {
+        library.ask(search.text, sessions: sessions)
+    }
+
+    /// Esc closes an answer, then clears the query; with nothing typed it leaves search mode.
     private func handleEscape() {
-        if search.text.isEmpty {
+        if library.question != nil {
+            library.clear()
+        } else if search.text.isEmpty {
             onClose()
         } else {
             search.text = ""
@@ -219,7 +236,7 @@ private final class SearchSelection {
 private final class SearchKeyMonitor {
     private var monitor: Any?
 
-    func start(moveSelection: @escaping (Int) -> Void, escape: @escaping () -> Void) {
+    func start(moveSelection: @escaping (Int) -> Void, escape: @escaping () -> Void, ask: @escaping () -> Void) {
         stop()
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             guard MainWindowController.shared.isMainWindow(event.window) else { return event }
@@ -229,6 +246,11 @@ private final class SearchKeyMonitor {
             }
             if event.keyCode == 53, event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty {
                 escape()
+                return nil
+            }
+            if event.keyCode == 36 || event.keyCode == 76,
+               event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command {
+                ask()
                 return nil
             }
             guard let offset = Self.offset(for: event) else { return event }
@@ -260,3 +282,119 @@ private final class SearchKeyMonitor {
     }
 }
 
+
+/// "Ask AI about your meetings" under the search field, while something is typed.
+private struct AskLibraryRow: View {
+    let question: String
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(AppTheme.accent)
+                Text("Ask AI about all your meetings: ")
+                    .foregroundStyle(AppTheme.textSecondary)
+                + Text("\u{201C}\(question.trimmingCharacters(in: .whitespaces))\u{201D}")
+                    .foregroundStyle(AppTheme.textPrimary)
+                Spacer(minLength: 8)
+                Text("⌘↩")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(AppTheme.textSecondary)
+            }
+            .font(.system(size: 14))
+            .lineLimit(1)
+            .padding(.horizontal, 14)
+            .frame(height: 40)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(isHovered ? AppTheme.bgInput : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .clickableCursor()
+        .onHover { isHovered = $0 }
+        .help("Ask the AI, using your meetings' summaries and transcripts")
+    }
+}
+
+/// The answer to a question about all meetings, with the meetings it names to open.
+private struct LibraryAnswerCard: View {
+    let library: LibraryQuestionController
+    let sessions: [MeetingSession]
+    let open: (MeetingSession) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "sparkles")
+                    .foregroundStyle(AppTheme.accent)
+                Text(library.question ?? "")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(AppTheme.textPrimary)
+                    .lineLimit(2)
+                Spacer(minLength: 8)
+                Button { library.clear() } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(AppTheme.textSecondary)
+                }
+                .buttonStyle(.plain)
+                .clickableCursor()
+                .help("Close (esc)")
+            }
+
+            if let error = library.errorMessage {
+                Text(error)
+                    .font(.system(size: 14))
+                    .foregroundStyle(AppTheme.danger)
+            } else if library.answer.isEmpty {
+                Text(library.isAnswering ? "Thinking…" : "")
+                    .font(.system(size: 14))
+                    .foregroundStyle(AppTheme.textSecondary)
+            } else {
+                ScrollView {
+                    Text(library.answer)
+                        .font(.system(size: 15))
+                        .lineSpacing(4)
+                        .foregroundStyle(AppTheme.textPrimary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 260)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if !library.isAnswering, !cited.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 6) {
+                    ForEach(cited) { session in
+                        Button { open(session) } label: {
+                            Label(session.displayTitle, systemImage: "doc.text")
+                                .font(.system(size: 12, weight: .medium))
+                                .lineLimit(1)
+                                .padding(.horizontal, 10)
+                                .frame(height: 26)
+                                .background(Capsule().fill(AppTheme.bgInput))
+                        }
+                        .buttonStyle(.plain)
+                        .clickableCursor()
+                        .help("Open \(session.displayTitle)")
+                    }
+                    }
+                }
+                .scrollIndicators(.never)
+            }
+        }
+        .padding(16)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AppTheme.bgSidebar))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AppTheme.border, lineWidth: 1))
+    }
+
+    /// Meetings the answer names by title; else the best matches it was given.
+    private var cited: [MeetingSession] {
+        let sources = library.sourceIDs.compactMap { id in sessions.first { $0.id == id } }
+        let named = sources.filter { library.answer.localizedCaseInsensitiveContains($0.displayTitle) }
+        return Array((named.isEmpty ? sources : named).prefix(4))
+    }
+}
