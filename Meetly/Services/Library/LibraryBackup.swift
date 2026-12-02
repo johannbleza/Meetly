@@ -31,8 +31,7 @@ enum LibraryBackup {
     /// Writes into a new dated folder inside `destination`.
     @MainActor
     static func run(_ kind: Kind, to destination: URL, context: ModelContext) async throws -> Result {
-        let stamp = Date.now.formatted(.iso8601.year().month().day().dateSeparator(.dash)) + " " +
-            Date.now.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)).replacingOccurrences(of: ":", with: "")
+        let stamp = stampFormatter.string(from: .now)
         let name: String = switch kind {
         case .backup: "Meets Backup \(stamp)"
         case .markdown: "Meets Meetings \(stamp)"
@@ -136,12 +135,21 @@ enum LibraryBackup {
 
     @MainActor
     private static func fileName(for session: MeetingSession) -> String {
-        let date = session.startedAt.formatted(.iso8601.year().month().day().dateSeparator(.dash))
-        let time = session.startedAt.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)).replacingOccurrences(of: ":", with: "")
+        let stamp = stampFormatter.string(from: session.startedAt)
         let title = session.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let cleaned = title.map { "/:\\?%*|\"<>".contains($0) ? "-" : $0 }.prefix(80)
-        return cleaned.isEmpty ? "\(date) \(time)" : "\(date) \(time) \(String(cleaned))"
+        return cleaned.isEmpty ? stamp : "\(stamp) \(String(cleaned))"
     }
+
+    /// "2026-12-02 1337": local date and 24-hour time, so names sort in order whatever the
+    /// Mac's clock style. (The ISO 8601 style is in UTC; the hour style follows a 12-hour clock.)
+    private static let stampFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .current
+        formatter.dateFormat = "yyyy-MM-dd HHmm"
+        return formatter
+    }()
 
     private static func uniqueURL(_ url: URL) -> URL {
         var candidate = url
