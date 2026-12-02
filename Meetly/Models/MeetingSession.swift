@@ -28,6 +28,9 @@ final class MeetingSession {
     var summaryTemplate: String?
     /// The user's tags, in the order added (`MeetingTags`). Optional so existing stores migrate.
     var tags: [String]?
+    /// When the meeting was added to the library: recorded or imported (an import's `startedAt`
+    /// is the file's date). Nil for meetings from before it was kept.
+    var addedAt: Date?
     /// Moments the user bookmarked, JSON `[MeetingBookmark]` (`bookmarks`). A string so existing
     /// stores migrate.
     var bookmarksJSON: String?
@@ -66,6 +69,14 @@ final class MeetingSession {
         self.archivedAt = archivedAt
         self.segments = segments
         self.summary = summary
+        self.addedAt = .now
+    }
+
+    /// How old the meeting is for `MeetingRetention`: when it last ended (a continued meeting
+    /// counts from its latest recording) or was added (an import of an old file counts from the
+    /// import), whichever is later.
+    var lastActivityAt: Date {
+        max(addedAt ?? .distantPast, endedAt ?? startedAt)
     }
 
     var duration: TimeInterval? {

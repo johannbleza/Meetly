@@ -22,8 +22,12 @@ enum MeetingRetention {
     static func expired(olderThan days: Int, in context: ModelContext, keeping inUse: UUID?) -> [MeetingSession] {
         guard days > 0 else { return [] }
         let cutoff = Calendar.current.date(byAdding: .day, value: -days, to: .now) ?? .distantPast
+        // Started before the cutoff is a superset of last active before it, and cheap to fetch.
         let sessions = (try? context.fetch(FetchDescriptor<MeetingSession>(predicate: #Predicate { $0.startedAt < cutoff }))) ?? []
-        return sessions.filter { !$0.isPinned && $0.id != inUse }
+        return sessions.filter {
+            $0.lastActivityAt < cutoff && !$0.isPinned && $0.id != inUse
+                && TranscriptionJobs.shared.jobs[$0.id] == nil
+        }
     }
 
     /// The meeting being recorded, which is never deleted (a continued one can be old).

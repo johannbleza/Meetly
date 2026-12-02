@@ -940,7 +940,7 @@ private struct HotKeyRecorderRow: View {
                     .font(.system(size: 13))
                     .foregroundStyle(AppTheme.textPrimary)
                 if hotKeys.conflicts.contains(action), combo != nil {
-                    Text("Another app is using this shortcut. Record a different one.")
+                    Text("macOS wouldn't register this shortcut. Record a different one.")
                         .font(.system(size: 11))
                         .foregroundStyle(AppTheme.danger)
                 }

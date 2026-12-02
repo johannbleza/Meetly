@@ -3,7 +3,6 @@
 //  Meetly
 //
 
-import AppIntents
 import AppKit
 import CoreSpotlight
 import SwiftData
@@ -23,8 +22,8 @@ struct MeetlyApp: App {
         _sessionManager = State(initialValue: sessionManager)
         sharedModelContainer = container
         // For App Intents (Shortcuts, Siri), which run inside this process.
-        AppDependencyManager.shared.add(dependency: sessionManager)
-        AppDependencyManager.shared.add(dependency: container)
+        IntentTargets.sessionManager = sessionManager
+        IntentTargets.container = container
         AppDelegate.sessionManager = sessionManager
     }
 

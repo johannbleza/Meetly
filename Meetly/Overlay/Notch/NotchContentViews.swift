@@ -382,9 +382,12 @@ struct BookmarkChip: View {
         .help(justMarked ? "Bookmarked" : "Bookmark this moment")
         .accessibilityLabel("Bookmark this moment")
         .task(id: sessionManager.lastBookmarkAt) {
-            guard sessionManager.lastBookmarkAt != nil else { return }
+            // The chip is made again on every hover: only a bookmark made just now flashes.
+            guard let markedAt = sessionManager.lastBookmarkAt else { return }
+            let remaining = 1.6 - Date.now.timeIntervalSince(markedAt)
+            guard remaining > 0 else { return }
             justMarked = true
-            try? await Task.sleep(for: .seconds(1.6))
+            try? await Task.sleep(for: .seconds(remaining))
             justMarked = false
         }
     }

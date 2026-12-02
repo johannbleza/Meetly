@@ -2,18 +2,29 @@ import AppIntents
 import Foundation
 import SwiftData
 
-/// Shortcuts and Siri: start and stop a recording, and ask about the last meeting. They reach the
-/// running app's `SessionManager` and store through `AppDependencyManager` (`MeetlyApp.init`).
+/// Shortcuts and Siri: start and stop a recording, and ask about the last meeting. They run in
+/// the app's process and reach its `SessionManager` and store through `IntentTargets`, set in
+/// `MeetlyApp.init` before any intent can run.
+@MainActor
+enum IntentTargets {
+    static var sessionManager: SessionManager?
+    static var container: ModelContainer?
+
+    static func requireSessionManager() throws -> SessionManager {
+        guard let sessionManager else { throw IntentError.message("Meets isn't ready yet. Try again in a moment.") }
+        return sessionManager
+    }
+}
+
 struct StartRecordingIntent: AppIntent {
     static let title: LocalizedStringResource = "Start Recording"
     static let description = IntentDescription("Starts recording a meeting in Meets.")
     /// Recording asks for the meeting audio in the share picker, which needs the app in front.
     static let supportedModes: IntentModes = .foreground
 
-    @Dependency private var sessionManager: SessionManager
-
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        let sessionManager = try IntentTargets.requireSessionManager()
         guard sessionManager.state == .idle else {
             return .result(dialog: "Meets is already recording.")
         }
@@ -30,10 +41,9 @@ struct StopRecordingIntent: AppIntent {
     static let description = IntentDescription("Stops the meeting Meets is recording and writes its summary.")
     static let supportedModes: IntentModes = .background
 
-    @Dependency private var sessionManager: SessionManager
-
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        let sessionManager = try IntentTargets.requireSessionManager()
         guard sessionManager.state == .recording || sessionManager.state == .paused else {
             return .result(dialog: "Meets isn't recording.")
         }
@@ -50,14 +60,13 @@ struct AskLastMeetingIntent: AppIntent {
     @Parameter(title: "Question", requestValueDialog: "What do you want to know about your last meeting?")
     var question: String
 
-    @Dependency private var container: ModelContainer
-
     static var parameterSummary: some ParameterSummary {
         Summary("Ask about the last meeting: \(\.$question)")
     }
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        guard let container = IntentTargets.container else { throw IntentError.message("Meets isn't ready yet. Try again in a moment.") }
         let answer = try await Self.answer(question, in: container.mainContext)
         return .result(value: answer, dialog: IntentDialog(stringLiteral: answer))
     }

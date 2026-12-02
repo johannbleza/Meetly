@@ -115,14 +115,15 @@ enum HotKeySettings {
 }
 
 /// Registers the global hot keys and runs their actions. Settings changes re-register them
-/// (`reload()`); a combination another app holds is reported in `conflicts`.
+/// (`reload()`); a combination macOS refuses is reported in `conflicts`.
 @MainActor
 @Observable
 final class GlobalHotKeys {
     static let shared = GlobalHotKeys()
     private static let signature: OSType = OSType(0x4D_4C_59_4F) // "MLYO"
 
-    /// Actions whose key couldn't be registered, usually because another app has it.
+    /// Actions whose key macOS wouldn't register. (Carbon doesn't refuse a key another app
+    /// registered; both then get it.)
     private(set) var conflicts: Set<HotKeyAction> = []
     /// Bumped when the keys change, so views showing them refresh.
     private(set) var revision = 0

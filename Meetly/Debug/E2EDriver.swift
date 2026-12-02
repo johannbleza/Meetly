@@ -99,15 +99,17 @@ final class E2EDriver {
             MainWindowController.shared.showMainWindow()
             return nil
         case "backdate":
-            // backdate:<meeting id>,<days>: moves a meeting's times that many days into the past.
+            // backdate:<meeting id>,<days>[,import]: moves a meeting's times that many days into the
+            // past; with "import", not when it was added (like an imported old recording).
             let parts = argument.split(separator: ",")
-            guard parts.count == 2, let id = UUID(uuidString: String(parts[0])), let days = Double(parts[1]),
+            guard parts.count >= 2, let id = UUID(uuidString: String(parts[0])), let days = Double(parts[1]),
                   let context = sessionManager.debugModelContext,
                   let session = try context.fetch(FetchDescriptor<MeetingSession>(predicate: #Predicate { $0.id == id })).first
             else { throw E2EError("backdate:<id>,<days>") }
             let shift = -days * 86_400
             session.startedAt = session.startedAt.addingTimeInterval(shift)
             session.endedAt = session.endedAt?.addingTimeInterval(shift)
+            if parts.count < 3 { session.addedAt = session.addedAt?.addingTimeInterval(shift) }
             try context.save()
             return session.startedAt.formatted()
         case "archive", "pin":

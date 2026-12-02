@@ -209,11 +209,12 @@ struct HomeShellView: View {
                 E2EDriver.shared.register("askLast") { [modelContext] argument in
                     try await AskLastMeetingIntent.answer(argument, in: modelContext)
                 }
-                // intent:<start|stop>: runs the Start or Stop Recording shortcut's code.
+                // intent:<start|stop>: runs the Start or Stop Recording intent's perform(), with
+                // its dependency resolved the way Shortcuts resolves it.
                 E2EDriver.shared.register("intent") { [sessionManager] argument in
                     switch argument {
-                    case "start": await sessionManager.startMeeting()
-                    case "stop": await sessionManager.stopMeeting()
+                    case "start": _ = try await StartRecordingIntent().perform()
+                    case "stop": _ = try await StopRecordingIntent().perform()
                     default: throw E2EError("unknown intent \(argument)")
                     }
                     return "\(sessionManager.state)"
