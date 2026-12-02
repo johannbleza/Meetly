@@ -532,6 +532,7 @@ struct OverlayView: View {
             actionButton("Screen", icon: "camera.viewfinder", action: askAboutScreen)
                 .disabled(sessionManager.state != .recording || sessionManager.isCapturingScreen)
                 .help("Screenshot your shared display and ask AI about it")
+            BookmarkChip(sessionManager: sessionManager, onNotch: false)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 12)

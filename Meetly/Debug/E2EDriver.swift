@@ -97,6 +97,12 @@ final class E2EDriver {
         case "home":
             MainWindowController.shared.showMainWindow()
             return nil
+        case "popOut":
+            sessionManager.popOutOverlay()
+            return nil
+        case "bookmark":
+            sessionManager.addBookmark()
+            return sessionManager.currentSession.map { "\($0.bookmarks.count) bookmarks" } ?? "no meeting"
         case "pause":
             await sessionManager.pauseMeeting()
             return "\(sessionManager.state)"

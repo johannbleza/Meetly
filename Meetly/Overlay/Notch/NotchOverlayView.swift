@@ -603,18 +603,22 @@ struct NotchOverlayView: View {
 
     private var quickActions: some View {
         HStack(spacing: 6) {
-            NotchChip(title: "Ask", systemImage: "text.bubble", action: startQuestion)
-            NotchChip(title: "What to say", systemImage: "text.quote") {
-                askQuickPrompt(OverlayQuickPrompt.whatToSay)
+            Group {
+                NotchChip(title: "Ask", systemImage: "text.bubble", action: startQuestion)
+                NotchChip(title: "What to say", systemImage: "text.quote") {
+                    askQuickPrompt(OverlayQuickPrompt.whatToSay)
+                }
+                NotchChip(title: "Recap", systemImage: "arrow.clockwise") {
+                    askQuickPrompt(OverlayQuickPrompt.recap)
+                }
+                NotchChip(title: "Screen", systemImage: "camera.viewfinder", action: askAboutScreen)
+                    .disabled(sessionManager.state != .recording || sessionManager.isCapturingScreen)
             }
-            NotchChip(title: "Recap", systemImage: "arrow.clockwise") {
-                askQuickPrompt(OverlayQuickPrompt.recap)
-            }
-            NotchChip(title: "Screen", systemImage: "camera.viewfinder", action: askAboutScreen)
-                .disabled(sessionManager.state != .recording || sessionManager.isCapturingScreen)
+            .disabled(sessionManager.isAwaitingAnswer)
+            // Marking a moment doesn't wait for an answer.
+            BookmarkChip(sessionManager: sessionManager)
             Spacer(minLength: 0)
         }
-        .disabled(sessionManager.isAwaitingAnswer)
     }
 
     /// Earlier questions and answers in this chat; the latest question and answer show below them.

@@ -353,3 +353,39 @@ extension View {
         modifier(NotchControlFrame())
     }
 }
+
+/// Bookmarks this moment of the call. The same button in the notch and the floating overlay:
+/// icon only, so the chip row keeps its width, and it fills for a moment once marked.
+struct BookmarkChip: View {
+    let sessionManager: SessionManager
+    /// The notch draws on black; the floating overlay on its glass.
+    var onNotch = true
+    @State private var justMarked = false
+
+    var body: some View {
+        Button {
+            sessionManager.addBookmark()
+        } label: {
+            Image(systemName: justMarked ? "bookmark.fill" : "bookmark")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(justMarked ? AppTheme.accent : (onNotch ? .white.opacity(0.88) : .primary))
+                .frame(width: 14)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(onNotch ? AnyShapeStyle(.white.opacity(0.1)) : AnyShapeStyle(.quaternary.opacity(0.6)), in: Capsule())
+                .contentShape(Capsule())
+                .contentTransition(.symbolEffect(.replace))
+        }
+        .buttonStyle(NotchPressStyle())
+        .notchControl()
+        .disabled(!(sessionManager.state == .recording || sessionManager.state == .paused))
+        .help(justMarked ? "Bookmarked" : "Bookmark this moment")
+        .accessibilityLabel("Bookmark this moment")
+        .task(id: sessionManager.lastBookmarkAt) {
+            guard sessionManager.lastBookmarkAt != nil else { return }
+            justMarked = true
+            try? await Task.sleep(for: .seconds(1.6))
+            justMarked = false
+        }
+    }
+}

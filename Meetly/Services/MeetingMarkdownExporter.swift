@@ -56,6 +56,13 @@ enum MeetingMarkdownExporter {
             lines.append("")
         }
 
+        if !session.bookmarks.isEmpty {
+            lines.append("## Bookmarks")
+            lines.append("")
+            lines += session.bookmarks.map { "- " + session.bookmarkLine($0) }
+            lines.append("")
+        }
+
         lines.append("## Transcript")
         lines.append("")
 

@@ -484,7 +484,11 @@ struct SessionDetailView: View {
                 }
             } else {
                 let currentID = currentPlayingRowID(in: rows)
+                let marks = BookmarkPlacement(bookmarks: session.bookmarks, rows: rows.map { ($0.id, $0.startTime) })
                 ForEach(rows) { row in
+                    ForEach(marks.before[row.id] ?? []) { bookmark in
+                        bookmarkRow(bookmark)
+                    }
                     TranscriptRowView(
                         row: row,
                         isCurrent: row.id == currentID,
@@ -494,8 +498,22 @@ struct SessionDetailView: View {
                     )
                     .equatable()
                 }
+                ForEach(marks.trailing) { bookmark in
+                    bookmarkRow(bookmark)
+                }
             }
         }
+    }
+
+    private func bookmarkRow(_ bookmark: MeetingBookmark) -> some View {
+        TranscriptBookmarkRow(
+            bookmark: bookmark,
+            elapsedText: MeetingMarkdownExporter.elapsedTimestamp(bookmark.date, since: session.startedAt),
+            canPlay: audioPlayer.hasAudio && audioPlayer.canPlay(at: bookmark.date),
+            onPlay: { audioPlayer.play(from: bookmark.date) },
+            onSetNote: { session.setNote($0, ofBookmark: bookmark.id) },
+            onRemove: { session.removeBookmark(bookmark.id) }
+        )
     }
 
     private var isMeetingInUse: Bool { isInUse || TranscriptionJobs.shared.jobs[session.id] != nil }

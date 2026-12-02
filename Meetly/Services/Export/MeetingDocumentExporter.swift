@@ -159,6 +159,13 @@ enum MeetingDocumentExporter {
             }
         }
 
+        if !session.bookmarks.isEmpty {
+            heading("Bookmarks")
+            for bookmark in session.bookmarks {
+                add("•\t\(session.bookmarkLine(bookmark))", font: body, style: paragraph(after: 3, indent: 18))
+            }
+        }
+
         let segments = session.segments.sorted { $0.timestamp < $1.timestamp }
         if !segments.isEmpty {
             heading("Transcript")

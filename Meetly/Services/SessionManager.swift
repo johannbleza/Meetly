@@ -552,6 +552,20 @@ final class SessionManager {
         }
     }
 
+    /// When the last bookmark was made, so the overlay and notch can show it took.
+    private(set) var lastBookmarkAt: Date?
+
+    /// Marks this moment of the call (the bookmark in the overlay or notch, or its hot key),
+    /// with what was being said, shown in the meeting's transcript.
+    func addBookmark() {
+        guard state == .recording || state == .paused, let session = currentSession else { return }
+        let spoken = liveCaptions.last(where: { !$0.text.isEmpty })?.text
+            ?? chatMessages.last(where: { $0.kind == .transcript && !$0.text.isEmpty })?.text
+        session.addBookmark(context: spoken)
+        lastBookmarkAt = .now
+        noteRecordingActivity()
+    }
+
     func pauseMeeting() async {
         guard state == .recording else { return }
 

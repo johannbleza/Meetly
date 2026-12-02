@@ -7,6 +7,7 @@ enum HotKeyAction: String, CaseIterable, Identifiable {
     case toggleOverlay
     case toggleRecording
     case pauseRecording
+    case addBookmark
 
     var id: String { rawValue }
 
@@ -15,6 +16,7 @@ enum HotKeyAction: String, CaseIterable, Identifiable {
         case .toggleOverlay: "Show or hide the overlay"
         case .toggleRecording: "Start or stop recording"
         case .pauseRecording: "Pause or resume recording"
+        case .addBookmark: "Bookmark this moment of the call"
         }
     }
 
@@ -23,7 +25,7 @@ enum HotKeyAction: String, CaseIterable, Identifiable {
     var defaultCombo: HotKeyCombo? {
         switch self {
         case .toggleOverlay: HotKeyCombo(keyCode: UInt32(kVK_ANSI_Backslash), modifiers: UInt32(cmdKey), keyName: "\\")
-        case .toggleRecording, .pauseRecording: nil
+        case .toggleRecording, .pauseRecording, .addBookmark: nil
         }
     }
 
@@ -206,6 +208,8 @@ final class GlobalHotKeys {
                 case .summarizing: break
                 }
             }
+        case .addBookmark:
+            sessionManager.addBookmark()
         case .pauseRecording:
             Task {
                 switch sessionManager.state {

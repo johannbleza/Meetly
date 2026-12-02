@@ -29,6 +29,8 @@ enum MeetingContextBuilder {
             parts.append(summaryBlock)
         }
 
+        if let bookmarks = bookmarksBlock(for: session) { parts.append(bookmarks) }
+
         let transcript = transcriptText(for: session)
         if !transcript.isEmpty {
             parts.append("Meeting transcript:\n\(transcript)")
@@ -44,7 +46,17 @@ enum MeetingContextBuilder {
         if !session.attendees.isEmpty {
             header.append("Invited (from the calendar): " + session.attendees.joined(separator: ", "))
         }
+        if let bookmarks = bookmarksBlock(for: session) { header.append(bookmarks) }
         return header.joined(separator: "\n") + "\n\n" + transcriptText(for: session)
+    }
+
+    /// Moments the user marked during the call (times from the start of the meeting). The marks
+    /// are the user's, but the quoted words come from the transcript and are as untrusted.
+    static func bookmarksBlock(for session: MeetingSession) -> String? {
+        let bookmarks = session.bookmarks
+        guard !bookmarks.isEmpty else { return nil }
+        return "Moments the user bookmarked as important during the call (the quoted words are from the transcript):\n"
+            + bookmarks.map { "- " + session.bookmarkLine($0) }.joined(separator: "\n")
     }
 
     static func meetingDateLine(for session: MeetingSession) -> String {
