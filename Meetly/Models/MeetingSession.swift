@@ -12,6 +12,8 @@ final class MeetingSession {
     /// The language this meeting is transcribed in, when it differs from the app's setting
     /// (`TranscriptionLanguage`). Optional so existing stores migrate.
     var transcriptionLanguage: String?
+    /// The language the transcript was translated into on this Mac, if it was.
+    var translationLanguage: String?
     var isArchived: Bool?
     var archivedAt: Date?
     /// Set while the meeting is pinned to the top of the meetings list.

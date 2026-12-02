@@ -38,6 +38,8 @@ final class TranscriptSegment {
     /// When the speech started; `timestamp` is when its transcript arrived, seconds later.
     /// Optional so existing stores migrate (older lines only have `timestamp`).
     var spokenAt: Date?
+    /// This line in `MeetingSession.translationLanguage`, if the transcript was translated.
+    var translatedText: String?
     var session: MeetingSession?
 
     /// When this line was said, as near as is known.

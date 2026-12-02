@@ -59,6 +59,7 @@ struct SettingsView: View {
     @State private var page: SettingsPage = .general
     @State private var transcriptionEngine = AppSettings.transcriptionEngine
     @State private var whisperModel = AppSettings.whisperModel
+    @State private var transcriptionLanguage = AppSettings.transcriptionLanguage
     @State private var aiProvider = AppSettings.aiProvider
     @State private var claudeModel = AppSettings.claudeModel
     @State private var codexModel = AppSettings.codexModel
@@ -102,6 +103,7 @@ struct SettingsView: View {
         }
         .onChange(of: transcriptionEngine) { _, newValue in AppSettings.transcriptionEngine = newValue }
         .onChange(of: whisperModel) { _, newValue in AppSettings.whisperModel = newValue }
+        .onChange(of: transcriptionLanguage) { _, newValue in AppSettings.transcriptionLanguage = newValue }
         .onChange(of: aiProvider) { _, newValue in
             AppSettings.aiProvider = newValue
             statusMessage = nil
@@ -240,6 +242,17 @@ struct SettingsView: View {
                 settingsMenu("Engine", selection: $transcriptionEngine) {
                     ForEach(TranscriptionEngine.allCases) { engine in
                         Text(engine.label).tag(engine)
+                    }
+                }
+            }
+
+            SettingsRow(title: "Language", subtitle: languageSubtitle) {
+                settingsMenu("Language", selection: $transcriptionLanguage) {
+                    Text(TranscriptionLanguage.displayName(for: TranscriptionLanguage.system)).tag(TranscriptionLanguage.system)
+                    Text(TranscriptionLanguage.displayName(for: TranscriptionLanguage.detect)).tag(TranscriptionLanguage.detect)
+                    Divider()
+                    ForEach(TranscriptionLanguage.choices, id: \.code) { choice in
+                        Text(choice.name).tag(choice.code)
                     }
                 }
             }
@@ -427,6 +440,15 @@ struct SettingsView: View {
 
     private func measureSavedAudio() async {
         savedAudioBytes = await Task.detached(priority: .utility) { MeetingAudioLibrary.totalSize() }.value
+    }
+
+    private var languageSubtitle: String {
+        if transcriptionLanguage == TranscriptionLanguage.detect {
+            return transcriptionEngine == .whisper
+                ? "Whisper works out the language as people speak. Short phrases can be misheard as another language; pick one if you know it."
+                : "Apple Speech can't detect the language, so it uses this Mac's language. Choose Whisper to detect it."
+        }
+        return "The language people speak in your meetings. A meeting can use another one: choose it from the meeting's menu."
     }
 
     // MARK: Meetings

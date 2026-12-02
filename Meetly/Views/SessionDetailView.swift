@@ -1,5 +1,6 @@
 import SwiftData
 import SwiftUI
+import Translation
 
 /// A saved meeting: a single centered column with the date and title, Summary / Transcript / Ask AI
 /// tabs, and a floating "Resume" + "Ask about this meeting…" bar at the bottom.
@@ -49,6 +50,8 @@ struct SessionDetailView: View {
     @State private var transcriptEditSession = UUID()
     @State private var audioPlayer = MeetingAudioPlayer()
     @State private var isRetranscribing = false
+    @State private var translator = TranscriptTranslator()
+    @State private var showsTranslation = true
     @FocusState private var isSearchFocused: Bool
 
     private static let columnWidth = AppTheme.pageMaxWidth
@@ -106,6 +109,12 @@ struct SessionDetailView: View {
         .sheet(isPresented: $isRetranscribing) {
             RetranscribeSheet(session: session)
         }
+        .translationTask(translator.configuration) { translation in
+            await translator.run(translation, session: session)
+            loadTranscriptRows()
+        }
+        .onChange(of: showsTranslation) { _, _ in loadTranscriptRows() }
+        .onChange(of: session.translationLanguage) { _, _ in loadTranscriptRows() }
         // Files, folders and images dropped anywhere on the page are attached to the meeting.
         .onDrop(of: DroppedAttachments.acceptedTypes, isTargeted: $isDropTargeted) { providers in
             Task {
@@ -222,6 +231,13 @@ struct SessionDetailView: View {
             session: session,
             onRename: { isEditingTitle = true },
             onRetranscribe: canRetranscribe ? { isRetranscribing = true } : nil,
+            onSetLanguage: { language in
+                let app = AppSettings.transcriptionLanguage
+                session.transcriptionLanguage = language == app ? nil : language
+                try? modelContext.save()
+                // Saved audio can be transcribed again in the new language.
+                if canRetranscribe { isRetranscribing = true }
+            },
             onExport: onExport,
             onArchive: onArchive,
             onUnarchive: onUnarchive,
@@ -384,6 +400,7 @@ struct SessionDetailView: View {
                     DetailPillButton(title: "Done", systemImage: "checkmark", isProminent: true, action: saveTranscriptEdits)
                         .keyboardShortcut("s", modifiers: .command)
                 } else {
+                    TranslateMenu(translator: translator, session: session, showsTranslation: $showsTranslation)
                     if !isSearching {
                         DetailPillButton(title: "Edit", systemImage: "pencil", isSubtle: true) {
                             transcriptDrafts = [:]
@@ -403,6 +420,13 @@ struct SessionDetailView: View {
                 }
             }
             .padding(.bottom, 4)
+
+            if let error = translator.errorMessage {
+                Text(error)
+                    .font(.system(size: 12))
+                    .foregroundStyle(AppTheme.danger)
+                    .padding(.bottom, 4)
+            }
 
             if isEditingTranscript {
                 // Their own IDs: a lazy stack keyed by the same IDs kept showing the plain rows.
@@ -581,7 +605,7 @@ struct SessionDetailView: View {
         if loadedTranscriptSessionID == session.id {
             return transcriptRows
         }
-        return Self.makeTranscriptRows(from: session)
+        return Self.makeTranscriptRows(from: session, translated: showsTranslation)
     }
 
     private var displayedTranscriptRows: [TranscriptRowModel] {
@@ -686,22 +710,25 @@ struct SessionDetailView: View {
     }
 
     private func loadTranscriptRows() {
-        transcriptRows = Self.makeTranscriptRows(from: session)
+        transcriptRows = Self.makeTranscriptRows(from: session, translated: showsTranslation)
         loadedTranscriptSessionID = session.id
         updateTranscriptSearch()
     }
 
-    private static func makeTranscriptRows(from session: MeetingSession) -> [TranscriptRowModel] {
-        session.segments
+    private static func makeTranscriptRows(from session: MeetingSession, translated: Bool) -> [TranscriptRowModel] {
+        let showsTranslation = translated && session.translationLanguage != nil
+        return session.segments
             .sorted { $0.timestamp < $1.timestamp }
             .map { segment in
-                TranscriptRowModel(
+                let translation = showsTranslation ? segment.translatedText : nil
+                return TranscriptRowModel(
                     id: segment.persistentModelID,
                     startTime: segment.startTime,
                     elapsedText: MeetingMarkdownExporter.elapsedTimestamp(segment.startTime, since: session.startedAt),
                     clockText: segment.startTime.formatted(date: .omitted, time: .standard),
                     speaker: segment.speaker,
-                    text: segment.text,
+                    text: translation ?? segment.text,
+                    originalText: translation == nil ? nil : segment.text,
                     highlightQuery: ""
                 )
             }
@@ -717,6 +744,7 @@ private struct MeetingShareButton: View {
     var onRename: (() -> Void)?
     /// Nil when there's no saved audio, or it's recording or already transcribing.
     var onRetranscribe: (() -> Void)?
+    var onSetLanguage: ((String) -> Void)?
     var onExport: (() -> Void)?
     var onArchive: (() -> Void)?
     var onUnarchive: (() -> Void)?
@@ -756,6 +784,17 @@ private struct MeetingShareButton: View {
                 }
                 Button("Re-transcribe…") { onRetranscribe?() }
                     .disabled(onRetranscribe == nil)
+                if let onSetLanguage {
+                    Menu("Transcription Language") {
+                        let current = session.transcriptionLanguage ?? AppSettings.transcriptionLanguage
+                        languageItem("Same as Settings (\(TranscriptionLanguage.displayName(for: AppSettings.transcriptionLanguage)))", AppSettings.transcriptionLanguage, isOn: session.transcriptionLanguage == nil, onSetLanguage)
+                        Divider()
+                        languageItem(TranscriptionLanguage.displayName(for: TranscriptionLanguage.detect), TranscriptionLanguage.detect, isOn: session.transcriptionLanguage != nil && current == TranscriptionLanguage.detect, onSetLanguage)
+                        ForEach(TranscriptionLanguage.choices, id: \.code) { choice in
+                            languageItem(choice.name, choice.code, isOn: session.transcriptionLanguage == choice.code, onSetLanguage)
+                        }
+                    }
+                }
                 Divider()
                 Button("Copy Summary") {
                     MeetingMarkdownExporter.copyToPasteboard(MeetingMarkdownExporter.summaryMarkdown(for: session))
@@ -798,6 +837,18 @@ private struct MeetingShareButton: View {
         .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(AppTheme.bgSidebar))
         .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(AppTheme.border, lineWidth: 1))
         .fixedSize()
+    }
+}
+
+private func languageItem(_ title: String, _ code: String, isOn: Bool, _ action: @escaping (String) -> Void) -> some View {
+    Button {
+        action(code)
+    } label: {
+        if isOn {
+            Label(title, systemImage: "checkmark")
+        } else {
+            Text(title)
+        }
     }
 }
 
@@ -1005,6 +1056,8 @@ private struct TranscriptRowModel: Identifiable, Equatable {
     let clockText: String
     let speaker: Speaker
     let text: String
+    /// The line in its original language, under a translated `text`.
+    var originalText: String? = nil
     let highlightQuery: String
 
     func highlighted(with query: String) -> TranscriptRowModel {
@@ -1015,6 +1068,7 @@ private struct TranscriptRowModel: Identifiable, Equatable {
             clockText: clockText,
             speaker: speaker,
             text: text,
+            originalText: originalText,
             highlightQuery: query
         )
     }
@@ -1078,6 +1132,13 @@ private struct TranscriptRowView: View, Equatable {
             HighlightedText(text: row.text, query: row.highlightQuery, font: .system(size: 15))
                 .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
+            if let original = row.originalText {
+                Text(original)
+                    .font(.system(size: 13))
+                    .foregroundStyle(AppTheme.textSecondary)
+                    .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 9)

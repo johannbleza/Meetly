@@ -92,6 +92,8 @@ extension MeetingSession {
             deleteSegment(segment)
         } else {
             segment.text = trimmed
+            // Its translation no longer matches.
+            segment.translatedText = nil
             try? modelContext?.save()
         }
     }

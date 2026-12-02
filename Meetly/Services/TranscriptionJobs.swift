@@ -192,6 +192,8 @@ final class TranscriptionJobs {
             session.segments.append(segment)
         }
         session.transcriptionLanguage = language == AppSettings.transcriptionLanguage ? nil : language
+        // A translation was of the old lines.
+        session.translationLanguage = nil
         try? modelContext.save()
     }
 
