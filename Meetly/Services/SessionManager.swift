@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import Foundation
 import SwiftData
+import SwiftUI
 
 enum MeetingState: Equatable {
     case idle
@@ -39,6 +40,12 @@ final class SessionManager {
     private(set) var transcriptHistory: [String] = []
     private(set) var activeQuestion: String?
     private(set) var activeQuestionImages: [ChatImageAttachment] = []
+    /// Images pasted or dropped for the next question. Shared by the floating overlay and the
+    /// notch, so they carry over when the overlay docks or pops out.
+    var pendingQuestionImages: [ChatImageAttachment] = []
+    /// Bumped to open the question field in whichever overlay is showing, the floating one or
+    /// the notch (after a drop, for one).
+    private(set) var composeRequest = 0
     private(set) var activeAnswer: String?
     /// Overlay Q&A thread; cleared when the overlay chat is closed.
     private(set) var overlayQAMessages: [ChatMessage] = []
@@ -98,6 +105,8 @@ final class SessionManager {
     /// Scripted overlay states for tuning the notch (`NotchDemoDriver`); detection stays out of the way.
     var isNotchDemoActive = false
     private var notchDemoTask: Task<Void, Never>?
+    /// Demo-only stand-ins: there's no saved session to attach context to.
+    var notchDemoContext: [URL] = []
     #endif
 
     private let transcriptMergePauseThreshold: TimeInterval = 3
@@ -293,6 +302,7 @@ final class SessionManager {
         transcriptHistory = []
         activeQuestion = nil
         activeQuestionImages = []
+        pendingQuestionImages = []
         activeAnswer = nil
         overlayQAMessages = []
         overlayQAConversationID = UUID()
@@ -814,6 +824,91 @@ final class SessionManager {
         isAwaitingAnswer = false
     }
 
+    // MARK: - Context
+
+    /// Files and folders the AI may read for the meeting being recorded, saved with it.
+    var contextItems: [URL] {
+        #if DEBUG
+        if currentSession == nil, !notchDemoContext.isEmpty { return notchDemoContext }
+        #endif
+        return currentSession?.contextItems ?? []
+    }
+
+    func addContext() async {
+        guard let session = currentSession else { return }
+        noteRecordingActivity()
+        let urls = await ContextPicker.pick()
+        noteRecordingActivity()
+        session.addContext(urls)
+    }
+
+    /// Files and folders dropped on the overlay or the notch.
+    func addContext(_ urls: [URL]) {
+        guard let session = currentSession, !urls.isEmpty else { return }
+        session.addContext(urls)
+        noteRecordingActivity()
+    }
+
+    func requestComposer() {
+        composeRequest += 1
+    }
+
+    /// A drop on the floating overlay or the notch: images go with the next question, files and
+    /// folders are attached to the meeting. Dropped while idle, it starts a recording first (with
+    /// the usual share picker) and attaches to that. The question field opens, then the chips
+    /// pop into it.
+    func attachDropped(_ dropped: DroppedAttachments) async {
+        guard !dropped.isEmpty else { return }
+        if state == .idle {
+            await startMeeting()
+        }
+        guard isMeetingActive else { return }
+        requestComposer()
+        try? await Task.sleep(for: .milliseconds(160))
+        withAnimation(AttachmentMotion.pop) {
+            pendingQuestionImages.append(contentsOf: dropped.images)
+            addContext(dropped.contextItems)
+        }
+    }
+
+    /// Whether a drop would be taken now: during a recording, or while idle (it starts one).
+    var canTakeDrop: Bool {
+        isMeetingActive || (state == .idle && !isStartingMeeting)
+    }
+
+    func removeContext(_ url: URL) {
+        #if DEBUG
+        notchDemoContext.removeAll { $0 == url }
+        #endif
+        currentSession?.removeContext(url)
+        noteRecordingActivity()
+    }
+
+    // MARK: - Chat history
+
+    /// Whether anything has been asked about the meeting being recorded, including chats since closed.
+    var hasChatHistory: Bool {
+        !(currentSession?.qaMessages ?? []).isEmpty
+    }
+
+    /// Reopens the overlay chat with every question asked about this meeting and its answer, so
+    /// earlier chats can be read back and followed up on. Built from what's saved, so it includes
+    /// chats that were closed, but not error replies (those aren't saved).
+    func showChatHistory() {
+        guard !isAwaitingAnswer, let session = currentSession else { return }
+        let messages = session.sortedQAMessages.map(\.chatMessage)
+        guard let lastQuestion = messages.last(where: { $0.kind == .userQuestion }) else { return }
+        noteRecordingActivity()
+        overlayQAConversationID = UUID()
+        overlayQAMessages = messages
+        activeQuestion = lastQuestion.text
+        activeQuestionImages = []
+        activeAnswer = messages.last?.kind == .assistantAnswer ? messages.last?.text : nil
+        if overlayPresentation == .hidden {
+            showOverlay()
+        }
+    }
+
     func askQuestion(_ text: String, images: [ChatImageAttachment] = []) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !images.isEmpty, isMeetingActive else { return }
@@ -841,14 +936,16 @@ final class SessionManager {
         activeQuestionImages = images
         activeAnswer = nil
 
-        if !images.isEmpty, aiService.imageAgent == nil {
-            let message = AIService.imagesUnavailableMessage
+        let context = askedSession?.existingContextItems ?? []
+        let needsTools = !images.isEmpty || !context.isEmpty
+        if needsTools, aiService.toolAgent == nil {
+            let message = AIService.toolsUnavailableMessage(images: !images.isEmpty)
             errorMessage = message
             appendOverlayAnswer(message, conversationID: conversationID)
             return
         }
 
-        guard aiService.isAvailable || !images.isEmpty else {
+        guard aiService.isAvailable || needsTools else {
             let message = aiService.availabilityMessage
                 ?? "Configure \(aiService.provider.label) in Settings before asking questions."
             errorMessage = message
@@ -864,8 +961,15 @@ final class SessionManager {
                 transcript: transcript,
                 question: question,
                 images: images,
-                conversationHistory: conversationHistory
-            )
+                context: context,
+                conversationHistory: conversationHistory,
+                duringCall: true
+            ) { [weak self] partial in
+                // Shown as it's written; `isAwaitingAnswer` stays on until the final answer is saved.
+                // Empty when a fallback AI takes over: back to "Thinking…".
+                guard let self, conversationID == overlayQAConversationID, isAwaitingAnswer else { return }
+                activeAnswer = partial.isEmpty ? nil : partial
+            }
             // Saved even if the overlay chat was closed meanwhile, so it shows in the meeting's history.
             askedSession?.appendQAExchange(
                 question: question,
@@ -1261,6 +1365,10 @@ final class SessionManager {
 // MARK: - Notch demo
 
 extension SessionManager {
+    private static let notchDemoAnswer =
+        "Confirm the scope out loud: \"So release one is sign-in and billing, and platform owns the migration.\" "
+        + "Then ask who signs off on the billing cutover date, since nobody has claimed it yet."
+
     /// Puts the overlay into a scripted state without audio, the store or the AI tools, so the
     /// notch can be recorded and tuned. Driven by `NotchDemoDriver`.
     func debugApplyNotchDemo(_ step: String) {
@@ -1303,9 +1411,54 @@ extension SessionManager {
             activeAnswer = nil
             isAwaitingAnswer = true
         case "answer":
+            notchDemoTask?.cancel()
             isAwaitingAnswer = false
-            activeAnswer = "Confirm the scope out loud: \"So release one is sign-in and billing, and platform owns the migration.\" "
-                + "Then ask who signs off on the billing cutover date, since nobody has claimed it yet."
+            activeAnswer = Self.notchDemoAnswer
+        case "askAI":
+            // The real AI path (fallback, streaming, live model) on a canned transcript. Nothing is
+            // saved. Launch with `-claudeModel x -claudeLiveModel x` to make Claude fail.
+            notchDemoTask?.cancel()
+            activeQuestion = OverlayQuickPrompt.whatToSay
+            activeAnswer = nil
+            isAwaitingAnswer = true
+            notchDemoTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                let started = Date.now
+                let answer: String
+                do {
+                    answer = try await aiService.answerQuestion(
+                        transcript: "[Speaker] Can we agree on what ships in the first release and who owns the billing migration?\n[You] I think platform should own the migration.",
+                        question: OverlayQuickPrompt.whatToSay,
+                        duringCall: true
+                    ) { [weak self] partial in
+                        guard let self, isAwaitingAnswer else { return }
+                        activeAnswer = partial.isEmpty ? nil : partial
+                    }
+                } catch {
+                    answer = "Error: \(error.localizedDescription)"
+                }
+                NSLog("MeetlyDemo askAI %.2fs by %@: %@", Date.now.timeIntervalSince(started), aiService.lastAnsweredBy?.label ?? "none", answer)
+                activeAnswer = answer
+                isAwaitingAnswer = false
+            }
+        case "answerStream":
+            // Writes the answer a few words at a time, at the pace Claude streams it, with
+            // `isAwaitingAnswer` on until the end like a real streamed answer.
+            notchDemoTask?.cancel()
+            activeAnswer = nil
+            isAwaitingAnswer = true
+            let words = Self.notchDemoAnswer.split(separator: " ")
+            notchDemoTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(900))
+                for count in stride(from: 3, through: words.count + 2, by: 3) {
+                    guard let self, !Task.isCancelled else { return }
+                    activeAnswer = words.prefix(count).joined(separator: " ")
+                    try? await Task.sleep(for: .milliseconds(70))
+                }
+                guard let self, !Task.isCancelled else { return }
+                activeAnswer = Self.notchDemoAnswer
+                isAwaitingAnswer = false
+            }
         case "dismiss":
             dismissActiveAnswer()
         case "countdown":
@@ -1343,6 +1496,27 @@ extension SessionManager {
         case "windowDock":
             // The main window dropped on the notch, as if dragged there by its title bar.
             dockMainWindowIntoNotch()
+        case "dropNear", "dropOver", "dropEnd":
+            // A file dragged toward the notch, then over it, then away (no real drag).
+            OverlayPanelController.shared.notch.debugDropStage =
+                step == "dropNear" ? .near : step == "dropOver" ? .over : NotchModel.DropStage.none
+        case "attach":
+            // As if two files and a screenshot were dropped: the field opens with chips above it.
+            let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            withAnimation(AttachmentMotion.pop) {
+                notchDemoContext = [root.appending(path: "CLAUDE.md"), root.appending(path: "design")]
+                if let icon = NSImage(named: NSImage.applicationIconName),
+                   let cg = icon.cgImage(forProposedRect: nil, context: nil, hints: nil),
+                   let image = ClipboardImageReader.attachment(from: cg) {
+                    pendingQuestionImages = [image]
+                }
+            }
+            requestComposer()
+        case "detach":
+            withAnimation(AttachmentMotion.pop) {
+                notchDemoContext = []
+                pendingQuestionImages = []
+            }
         case "popOut":
             popOutOverlay()
         case "dock":

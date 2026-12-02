@@ -5,24 +5,51 @@ struct OverlayInputBar: View {
     @Binding var text: String
     @Binding var pendingImages: [ChatImageAttachment]
     let isDisabled: Bool
+    /// Blocks sending (an answer is on its way) but keeps the field editable and focused,
+    /// so a follow-up can be typed meanwhile.
+    var isSendBlocked = false
+    /// Files and folders the AI may read; the paperclip beside the send button shows when `onAddContext` is set.
+    var contextItems: [URL] = []
+    var onAddContext: (() -> Void)?
+    var onRemoveContext: ((URL) -> Void)?
     /// Shows a close button and handles Escape when set.
     var onCancel: (() -> Void)? = nil
     var focusOnAppear = false
     let onSend: (String, [ChatImageAttachment]) -> Void
 
+    private var shownContextItems: [URL] {
+        onAddContext == nil ? [] : contextItems
+    }
+
     var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            // Its own row above the field, as in the notch.
+            if !AttachmentTray.isEmpty(contextItems: shownContextItems, images: pendingImages) {
+                AttachmentTray(
+                    contextItems: shownContextItems,
+                    images: $pendingImages,
+                    style: .floating,
+                    onRemoveContext: { onRemoveContext?($0) }
+                )
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            inputRow
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 12)
+        .padding(.top, 8)
+        .animation(AttachmentMotion.pop, value: pendingImages.map(\.id))
+        .animation(AttachmentMotion.pop, value: contextItems)
+    }
+
+    private var inputRow: some View {
         HStack(alignment: .bottom, spacing: 8) {
             VStack(alignment: .leading, spacing: 0) {
-                PendingImageComposerPreview(pendingImages: $pendingImages)
-                    .padding(.horizontal, 10)
-                    .padding(.top, pendingImages.isEmpty ? 0 : 8)
-                    .padding(.bottom, pendingImages.isEmpty ? 0 : 4)
-
                 PasteAwareOverlayTextField(
                     text: $text,
                     isDisabled: isDisabled,
                     onImagePaste: { attachments in
-                        withAnimation(.easeInOut(duration: 0.2)) {
+                        withAnimation(AttachmentMotion.pop) {
                             pendingImages.append(contentsOf: attachments)
                         }
                     },
@@ -42,6 +69,18 @@ struct OverlayInputBar: View {
                     .strokeBorder(.white.opacity(0.08), lineWidth: 0.5)
             }
 
+            if let onAddContext {
+                AddContextButton(
+                    items: contextItems,
+                    style: .floating,
+                    showsItems: false,
+                    onAdd: onAddContext,
+                    onRemove: { onRemoveContext?($0) }
+                )
+                .disabled(isDisabled)
+                .padding(.bottom, 4)
+            }
+
             Button(action: sendIfPossible) {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.title3)
@@ -49,7 +88,7 @@ struct OverlayInputBar: View {
             }
             .buttonStyle(.borderless)
             .controlSize(.small)
-            .disabled(isDisabled || !canSend)
+            .disabled(isDisabled || isSendBlocked || !canSend)
             .padding(.bottom, 4)
 
             if let onCancel {
@@ -62,10 +101,6 @@ struct OverlayInputBar: View {
                 .padding(.bottom, 7)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 12)
-        .padding(.top, 8)
-        .animation(.easeInOut(duration: 0.2), value: pendingImages.map(\.id))
     }
 
     private var canSend: Bool {
@@ -73,7 +108,7 @@ struct OverlayInputBar: View {
     }
 
     private func sendIfPossible() {
-        guard !isDisabled, canSend else { return }
+        guard !isDisabled, !isSendBlocked, canSend else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let question = trimmed.isEmpty ? defaultImageQuestion : trimmed
         let images = pendingImages

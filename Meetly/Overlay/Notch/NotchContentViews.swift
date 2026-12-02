@@ -268,6 +268,38 @@ struct NotchCountdownRow: View {
 }
 
 /// An answer that grows with its text up to a cap, then scrolls.
+/// Earlier turns of the overlay chat above the current answer: questions dim, answers brighter,
+/// scrolled to the newest and capped so a long history doesn't push the answer down.
+struct NotchChatHistory: View {
+    let messages: [ChatMessage]
+
+    @State private var contentHeight: CGFloat = 0
+    private let maxHeight: CGFloat = 150
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(messages) { message in
+                    let isQuestion = message.kind == .userQuestion
+                    Text(message.text)
+                        .font(.system(size: isQuestion ? 11.5 : 12))
+                        .foregroundStyle(.white.opacity(isQuestion ? 0.5 : 0.75))
+                        .lineSpacing(2)
+                        .frame(maxWidth: .infinity, alignment: isQuestion ? .trailing : .leading)
+                        .multilineTextAlignment(isQuestion ? .trailing : .leading)
+                }
+                Rectangle()
+                    .fill(.white.opacity(0.1))
+                    .frame(height: 1)
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+        }
+        .defaultScrollAnchor(.bottom)
+        .scrollIndicators(.never)
+        .frame(height: min(contentHeight, maxHeight))
+    }
+}
+
 struct NotchAnswerText: View {
     let text: String
 

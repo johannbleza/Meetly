@@ -31,6 +31,16 @@ final class NotchModel {
     /// dragged open when the pointer leaves, since you read the answer without hovering.
     var isShowingAnswer = false
 
+    /// A file or image is being dragged nearby (`near`) or over the notch (`over`): it opens
+    /// into a drop tray. Set by the pointer poll in `NotchPanelController`.
+    enum DropStage: Equatable {
+        case none
+        case near
+        case over
+    }
+
+    var dropStage: DropStage = .none
+
     /// Rubber-banded pull, in points (down and right are positive).
     var pull: CGSize = .zero
     /// 0...1 how strongly the notch reaches toward a nearby floating overlay.

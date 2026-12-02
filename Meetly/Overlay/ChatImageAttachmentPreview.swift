@@ -70,39 +70,3 @@ struct ChatImageAttachmentPreview: View {
         }
     }
 }
-
-struct PendingImageComposerPreview: View {
-    @Binding var pendingImages: [ChatImageAttachment]
-
-    var body: some View {
-        if !pendingImages.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(pendingImages) { attachment in
-                        ChatImageAttachmentPreview(attachment: attachment) {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                pendingImages.removeAll { $0.id == attachment.id }
-                            }
-                        }
-                    }
-                }
-            }
-            .transition(.opacity.combined(with: .move(edge: .top)))
-        }
-    }
-}
-
-#Preview {
-    PendingImageComposerPreview(
-        pendingImages: .constant([
-            ChatImageAttachment(data: NSImage(systemSymbolName: "photo", accessibilityDescription: nil)!
-                .tiffRepresentation ?? Data()),
-            ChatImageAttachment(data: NSImage(systemSymbolName: "photo.fill", accessibilityDescription: nil)!
-                .tiffRepresentation ?? Data()),
-        ])
-    )
-    .padding(10)
-    .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-    .frame(width: 360)
-    .padding()
-}

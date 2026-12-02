@@ -573,29 +573,39 @@ private struct FeaturedMeetingCard: View {
                 // The meeting page's metadata row is as tall as its Share button.
                 .frame(height: 30, alignment: .leading)
 
+            // As many lines as the meeting page's title, so a long one doesn't rewrap as the card
+            // opens into it.
             Text(session.displayTitle)
                 .font(.system(size: 32, weight: .semibold))
                 .foregroundStyle(AppTheme.textPrimary)
-                .lineLimit(2)
+                .lineLimit(3)
 
             if let summary = session.summary?.summaryText, !summary.isEmpty {
-                Text(summary)
-                    .font(.system(size: 15))
-                    .foregroundStyle(AppTheme.textPrimary)
-                    .lineSpacing(5)
-                    .lineLimit(3)
-                    .mask(
-                        LinearGradient(
-                            stops: [
-                                .init(color: .black, location: 0.6),
-                                .init(color: .black.opacity(0.25 + 0.75 * (heroProgress ?? 0)), location: 1),
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
+                // The whole summary clipped to three lines rather than cut with an ellipsis, so
+                // its lines are the meeting page's and nothing rewraps as it opens into it; the
+                // clip opens as it lands, so the rest rolls out instead of appearing.
+                LineReveal(fraction: heroProgress ?? 0) {
+                    summaryText(summary)
+                        .lineLimit(3)
+                        .hidden()
+                        .accessibilityHidden(true)
+                    summaryText(summary)
+                }
+                .clipped()
+                .mask(
+                    LinearGradient(
+                        // From the bottom of the second line, so the cut-off third line reads
+                        // as more to come.
+                        stops: [
+                            .init(color: .black, location: 0.5),
+                            .init(color: fadeMask(0.2), location: 1),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
                     )
-                    .padding(.top, 6)
-                    .offset(y: summaryShift)
+                )
+                .padding(.top, 6)
+                .offset(y: summaryShift)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -607,6 +617,20 @@ private struct FeaturedMeetingCard: View {
         .clickableCursor()
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
+    }
+
+    /// Styled like the meeting page's summary, so it wraps the same.
+    private func summaryText(_ summary: String) -> some View {
+        Text(summary)
+            .font(.system(size: 15))
+            .foregroundStyle(AppTheme.textPrimary)
+            .lineSpacing(5)
+    }
+
+    /// The summary fade's mask at `opacity`, melting to solid as the card lands in the meeting
+    /// page (whose summary isn't faded).
+    private func fadeMask(_ opacity: Double) -> Color {
+        .black.opacity(opacity + (1 - opacity) * Double(heroProgress ?? 0))
     }
 
     /// Same as the meeting page's: "Friday, Nov 13 • 7:45 PM • 3m".
@@ -771,6 +795,35 @@ private struct SlideAcrossLayout: Layout {
             at: CGPoint(x: bounds.minX + x * (1 - fraction), y: bounds.minY),
             proposal: ProposedViewSize(width: bounds.width, height: size.height)
         )
+    }
+}
+
+/// Shows its second view from the top, as tall as the first one (which only measures), opening to
+/// the second's own height as `fraction` goes to 1. Clip it, and the second view is uncovered line
+/// by line in the layout, so everything below glides down with it.
+private struct LineReveal: Layout {
+    var fraction: CGFloat
+
+    var animatableData: CGFloat {
+        get { fraction }
+        set { fraction = newValue }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let sizes = subviews.map { $0.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)) }
+        let closed = sizes.first?.height ?? 0
+        let open = max(sizes.last?.height ?? 0, closed)
+        return CGSize(
+            width: proposal.width ?? sizes.map(\.width).max() ?? 0,
+            height: closed + (open - closed) * min(max(fraction, 0), 1)
+        )
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for subview in subviews {
+            let size = subview.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+            subview.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: size.height))
+        }
     }
 }
 

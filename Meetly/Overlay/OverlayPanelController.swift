@@ -13,6 +13,21 @@ private final class KeyablePanel: NSPanel {
         frameRect
     }
 
+    /// The question field's editor would take a dropped file as its path typed into the
+    /// question; without drag types, drops fall through to the panel's attachment drop.
+    private lazy var dropFreeFieldEditor: NSTextView = {
+        let editor = DropFreeFieldEditor()
+        editor.isFieldEditor = true
+        return editor
+    }()
+
+    override func fieldEditor(_ createFlag: Bool, for object: Any?) -> NSText? {
+        if object is PasteImageNSTextField {
+            return dropFreeFieldEditor
+        }
+        return super.fieldEditor(createFlag, for: object)
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.modifierFlags.contains(.command),
            event.charactersIgnoringModifiers?.lowercased() == "v",
@@ -21,6 +36,12 @@ private final class KeyablePanel: NSPanel {
             return true
         }
         return super.performKeyEquivalent(with: event)
+    }
+}
+
+private final class DropFreeFieldEditor: NSTextView {
+    override func updateDragTypeRegistration() {
+        unregisterDraggedTypes()
     }
 }
 

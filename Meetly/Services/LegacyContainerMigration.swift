@@ -12,6 +12,12 @@ nonisolated enum AppStoragePaths {
         root.appending(path: storeFileName)
     }
 
+    /// Images dragged into a meeting page with no file behind them (from a browser, say),
+    /// saved so they can be attached as context like any other file.
+    static var droppedImages: URL {
+        root.appending(path: "DroppedImages", directoryHint: .isDirectory)
+    }
+
     static var whisperModels: URL {
         root.appending(path: "WhisperModels", directoryHint: .isDirectory)
     }

@@ -33,8 +33,12 @@ enum MeetingContextBuilder {
             .joined(separator: "\n")
     }
 
+    /// Whether `context(for:)` would have anything in it, without building it: views check this
+    /// on every render, and building the context sorts and joins the whole transcript, which
+    /// froze the meeting page after long meetings. The summary block always has its heading and
+    /// every transcript line its speaker label, so either one existing is enough.
     static func hasContent(for session: MeetingSession) -> Bool {
-        !context(for: session).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        session.summary != nil || !session.segments.isEmpty
     }
 
     /// Recent user/assistant turns for follow-up questions in the same chat.

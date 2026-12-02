@@ -62,7 +62,10 @@ struct SettingsView: View {
     @State private var aiProvider = AppSettings.aiProvider
     @State private var claudeModel = AppSettings.claudeModel
     @State private var codexModel = AppSettings.codexModel
+    @State private var claudeLiveModel = AppSettings.claudeLiveModel
+    @State private var codexLiveModel = AppSettings.codexLiveModel
     @State private var aiWebSearchEnabled = AppSettings.aiWebSearchEnabled
+    @State private var aiFallbackEnabled = AppSettings.aiFallbackEnabled
     @State private var overlayOpacity = AppSettings.overlayOpacity
     @State private var hideFromScreenShare = AppSettings.hideFromScreenShare
     @State private var captureMeetingAudioByDefault = AppSettings.captureMeetingAudioByDefault
@@ -106,7 +109,14 @@ struct SettingsView: View {
         .onChange(of: codexModel) { _, newValue in
             AppSettings.codexModel = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        .onChange(of: claudeLiveModel) { _, newValue in
+            AppSettings.claudeLiveModel = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        .onChange(of: codexLiveModel) { _, newValue in
+            AppSettings.codexLiveModel = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         .onChange(of: aiWebSearchEnabled) { _, newValue in AppSettings.aiWebSearchEnabled = newValue }
+        .onChange(of: aiFallbackEnabled) { _, newValue in AppSettings.aiFallbackEnabled = newValue }
         .onChange(of: overlayOpacity) { _, newValue in AppSettings.overlayOpacity = newValue }
         .onChange(of: hideFromScreenShare) { _, newValue in
             AppSettings.hideFromScreenShare = newValue
@@ -332,8 +342,8 @@ struct SettingsView: View {
                 SettingsRow(
                     title: "Model",
                     subtitle: agent == .claude
-                        ? "A model name or alias such as sonnet, opus, or haiku."
-                        : "Leave empty to use the default model for your Codex plan."
+                        ? "For summaries and questions after a meeting. A model name or alias such as sonnet, opus, or haiku."
+                        : "For summaries and questions after a meeting. Leave empty to use the default model for your Codex plan."
                 ) {
                     Group {
                         switch agent {
@@ -349,10 +359,34 @@ struct SettingsView: View {
                 }
 
                 SettingsRow(
+                    title: "Model during calls",
+                    subtitle: "For questions in the overlay while recording, where a quick answer matters most. Leave empty to use the model above."
+                ) {
+                    Group {
+                        switch agent {
+                        case .claude:
+                            TextField("Model during calls", text: $claudeLiveModel, prompt: Text("Same as above"))
+                        case .codex:
+                            TextField("Model during calls", text: $codexLiveModel, prompt: Text("Same as above"))
+                        }
+                    }
+                    .textFieldStyle(.roundedBorder)
+                    .labelsHidden()
+                    .frame(width: 160)
+                }
+
+                SettingsRow(
                     title: "Allow web search for questions",
                     subtitle: "Lets \(agent.label) search the web when a question needs current facts or knowledge outside the meeting transcript. Summaries stay transcript-only."
                 ) {
                     settingsSwitch("Allow web search for questions", isOn: $aiWebSearchEnabled)
+                }
+
+                SettingsRow(
+                    title: "Use another AI when \(agent.label) can't answer",
+                    subtitle: "If \(agent.label) isn't installed, is signed out or has reached its usage limit, Meets asks \(agent == .claude ? "Codex" : "Claude"), then Apple Intelligence. The meeting is then sent to \(agent == .claude ? "OpenAI" : "Anthropic") instead."
+                ) {
+                    settingsSwitch("Use another AI when \(agent.label) can't answer", isOn: $aiFallbackEnabled)
                 }
             }
         }

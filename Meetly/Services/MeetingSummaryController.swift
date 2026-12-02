@@ -25,10 +25,10 @@ final class MeetingSummaryController {
         aiService.availabilityMessage
     }
 
+    /// Read by the meeting page on every render, so it mustn't build the transcript: each line
+    /// carries a speaker label, so the transcript has text exactly when there's a segment.
     var hasTranscript: Bool {
-        !MeetingContextBuilder.transcriptText(for: session)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .isEmpty
+        !session.segments.isEmpty
     }
 
     var canGenerate: Bool {

@@ -126,11 +126,41 @@ struct MeetingAskBar: View {
     @Binding var text: String
     let isDisabled: Bool
     var onResume: (() -> Void)?
+    /// Files and folders the AI may read for this meeting; the button shows when `onAddContext` is set.
+    var contextItems: [URL] = []
+    var onAddContext: (() -> Void)?
+    var onRemoveContext: ((URL) -> Void)?
+    /// A file is being dragged over the meeting page: a drop card rises out of the bar.
+    var isDropTargeted = false
     let onSend: (String) -> Void
 
     @FocusState private var isFocused: Bool
 
     var body: some View {
+        VStack(alignment: .trailing, spacing: 8) {
+            if onAddContext != nil, !contextItems.isEmpty {
+                ContextChipStrip(items: contextItems, style: .detail) { onRemoveContext?($0) }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            // Slides up out of the bar, in a slot that grows with it, and back down into it.
+            ZStack(alignment: .bottom) {
+                if isDropTargeted {
+                    MeetingDropCard()
+                        .transition(.move(edge: .bottom))
+                }
+            }
+            .frame(height: isDropTargeted ? MeetingDropCard.height : 0, alignment: .bottom)
+            .frame(maxWidth: .infinity)
+            .clipped()
+            .padding(.bottom, isDropTargeted ? 0 : -8)
+            bar
+        }
+        .animation(AttachmentMotion.pop, value: contextItems)
+        .animation(AttachmentMotion.target, value: isDropTargeted)
+    }
+
+    private var bar: some View {
         HStack(spacing: 10) {
             if let onResume {
                 Button(action: onResume) {
@@ -159,6 +189,16 @@ struct MeetingAskBar: View {
                     .disabled(isDisabled)
                     .onSubmit(sendIfPossible)
 
+                if let onAddContext {
+                    AddContextButton(
+                        items: contextItems,
+                        style: .detail,
+                        showsItems: false,
+                        onAdd: onAddContext,
+                        onRemove: { onRemoveContext?($0) }
+                    )
+                }
+
                 Button(action: sendIfPossible) {
                     Image(systemName: "arrow.up.right")
                         .font(.system(size: 13, weight: .semibold))
@@ -178,7 +218,10 @@ struct MeetingAskBar: View {
             .frame(height: 40)
             .background(Capsule().fill(AppTheme.bgSidebar))
             .overlay(
-                Capsule().stroke(isFocused ? AppTheme.focusRing : AppTheme.border, lineWidth: 1)
+                Capsule().stroke(
+                    isFocused || isDropTargeted ? AppTheme.focusRing : AppTheme.border,
+                    lineWidth: isDropTargeted ? 1.5 : 1
+                )
             )
             .contentShape(Capsule())
             .onTapGesture { isFocused = true }
@@ -195,6 +238,55 @@ struct MeetingAskBar: View {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         text = ""
         onSend(trimmed)
+    }
+}
+
+/// What a drag over the meeting page shows, risen out of the ask bar.
+private struct MeetingDropCard: View {
+    static let height: CGFloat = 64
+
+    @State private var dashPhase: CGFloat = 0
+    @State private var isBobbing = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        HStack(spacing: 12) {
+            Image(systemName: "paperclip")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(AppTheme.focusRing)
+                .rotationEffect(.degrees(isBobbing ? -10 : 4))
+                .offset(y: isBobbing ? -2 : 1)
+                .frame(width: 34, height: 34)
+                .background(Circle().fill(AppTheme.bgInput))
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Drop to attach to this meeting")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(AppTheme.textPrimary)
+                Text("AI reads it when you ask. Web search is off while anything is attached.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(AppTheme.textSecondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: Self.height)
+        .background(shape.fill(AppTheme.bgSidebar))
+        .overlay(
+            shape.strokeBorder(
+                AppTheme.focusRing,
+                style: StrokeStyle(lineWidth: 1.5, dash: [6, 5], dashPhase: dashPhase)
+            )
+        )
+        .allowsHitTesting(false)
+        .onAppear {
+            withAnimation(.linear(duration: 0.8).repeatForever(autoreverses: false)) {
+                dashPhase = -11
+            }
+            withAnimation(.easeInOut(duration: 0.7).repeatForever(autoreverses: true)) {
+                isBobbing = true
+            }
+        }
     }
 }
 

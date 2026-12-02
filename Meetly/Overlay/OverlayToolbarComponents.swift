@@ -49,6 +49,8 @@ struct OverlayMeetingToolbar: View {
     @Bindable var sessionManager: SessionManager
     @Binding var isShowingSettings: Bool
     var isFolded: Bool
+    /// Called after the chat history opens, to open the question field for a follow-up.
+    var onShowHistory: () -> Void = {}
 
     var body: some View {
         // Same layout as the notch's top bar: status on the left, controls on the right.
@@ -58,6 +60,11 @@ struct OverlayMeetingToolbar: View {
             Spacer(minLength: 0)
 
             HStack(spacing: 2) {
+                OverlayToolbarIconButton(systemImage: "clock.arrow.circlepath", help: "Chat history") {
+                    sessionManager.showChatHistory()
+                    onShowHistory()
+                }
+                .disabled(!sessionManager.hasChatHistory || sessionManager.isAwaitingAnswer)
                 OverlayToolbarIconButton(systemImage: "stop.fill", help: "Stop meeting", tint: .red) {
                     Task { await sessionManager.stopMeeting() }
                 }

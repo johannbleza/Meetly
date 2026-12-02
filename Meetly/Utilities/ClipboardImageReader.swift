@@ -97,6 +97,12 @@ enum ClipboardImageReader {
         return NSImage(cgImage: cgImage, size: proposedRect.size)
     }
 
+    /// An image file attached as meeting context, scaled and re-encoded like a pasted one.
+    static func attachment(fromImageAt url: URL) -> ChatImageAttachment? {
+        guard let image = NSImage(contentsOf: url), image.isValid else { return nil }
+        return makeAttachment(from: normalizedImage(image))
+    }
+
     static func attachment(from image: CGImage) -> ChatImageAttachment? {
         let size = NSSize(width: image.width, height: image.height)
         return makeAttachment(from: NSImage(cgImage: image, size: size))

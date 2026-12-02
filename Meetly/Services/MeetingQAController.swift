@@ -95,6 +95,7 @@ final class MeetingQAController {
             let answer = try await aiService.answerQuestion(
                 transcript: context,
                 question: trimmed,
+                context: session.existingContextItems,
                 conversationHistory: conversationHistory
             )
             pendingMessages.removeAll { $0.id == questionMessage.id }

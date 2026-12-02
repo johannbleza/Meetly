@@ -39,6 +39,8 @@ struct SessionDetailView: View {
     @FocusState private var isSearchFocused: Bool
 
     private static let columnWidth = AppTheme.pageMaxWidth
+    /// A file is being dragged over the page.
+    @State private var isDropTargeted = false
     private static let bottomAnchorID = "detail-bottom"
 
     var body: some View {
@@ -86,6 +88,15 @@ struct SessionDetailView: View {
             }
         }
         .overlay(alignment: .bottom) { askBar }
+        // Files, folders and images dropped anywhere on the page are attached to the meeting.
+        .onDrop(of: DroppedAttachments.acceptedTypes, isTargeted: $isDropTargeted) { providers in
+            Task {
+                let urls = await DroppedAttachments.loadAsContext(from: providers)
+                guard !urls.isEmpty else { return }
+                withAnimation(AttachmentMotion.pop) { session.addContext(urls) }
+            }
+            return true
+        }
         .appPanelBackground(AppTheme.bgPrimary)
         .background(alignment: .topLeading) { keyboardShortcuts }
         .onAppear {
@@ -350,6 +361,12 @@ struct SessionDetailView: View {
                 text: $questionText,
                 isDisabled: !(qaController?.canAsk ?? false),
                 onResume: onContinue,
+                contextItems: session.contextItems,
+                onAddContext: {
+                    Task { session.addContext(await ContextPicker.pick()) }
+                },
+                onRemoveContext: session.removeContext,
+                isDropTargeted: isDropTargeted,
                 onSend: ask
             )
             .frame(maxWidth: Self.columnWidth)
@@ -539,8 +556,10 @@ struct SessionDetailView: View {
 }
 
 /// "Share | ⌄": Share opens the macOS share sheet with the meeting as Markdown; the menu has
-/// copy, export, archive and delete. Its own view so the Markdown is only rebuilt when the meeting changes.
+/// copy, export, archive and delete. The Markdown is only built when the meeting is shared
+/// (`MeetingMarkdownShareItem`), since this view re-renders with its parent.
 private struct MeetingShareButton: View {
+    @Environment(\.modelContext) private var modelContext
     let session: MeetingSession
     var onExport: (() -> Void)?
     var onArchive: (() -> Void)?
@@ -550,8 +569,12 @@ private struct MeetingShareButton: View {
     var body: some View {
         HStack(spacing: 0) {
             ShareLink(
-                item: MeetingMarkdownExporter.markdown(for: session),
-                subject: Text(session.displayTitle)
+                item: MeetingMarkdownShareItem(
+                    sessionID: session.persistentModelID,
+                    container: modelContext.container
+                ),
+                subject: Text(session.displayTitle),
+                preview: SharePreview(session.displayTitle)
             ) {
                 HStack(spacing: 6) {
                     Image(systemName: "link")

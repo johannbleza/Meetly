@@ -1,4 +1,5 @@
 import AppKit
+import OSLog
 import SwiftUI
 
 /// Borderless panel that sits over the notch, above the menu bar.
@@ -7,6 +8,18 @@ private final class NotchPanel: NSPanel {
     // fields, so `becomesKeyOnlyIfNeeded` keeps ordinary clicks from taking focus.
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    /// ⌘V with an image on the clipboard, while the question field is open.
+    var onImagePaste: (() -> Bool)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.modifierFlags.contains(.command),
+           event.charactersIgnoringModifiers?.lowercased() == "v",
+           onImagePaste?() == true {
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 
     /// The notch lives in the menu-bar strip, which AppKit would otherwise push windows out of.
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
@@ -67,6 +80,18 @@ final class NotchPanelController {
     private let hoverExitDelay: TimeInterval = 0.3
     /// The cursor the pointer poll last set, so leaving the notch restores the arrow once.
     private var shownCursor: NSCursor?
+    /// The drag pasteboard's change count while no button is down. A change during a press
+    /// means a drag started, in any app.
+    private var dragPasteboardBaseline = NSPasteboard(name: .drag).changeCount
+    /// A file or image is being dragged somewhere on screen.
+    private var isFileDragActive = false
+    private static let logger = Logger(subsystem: "johann.Meetly", category: "NotchDrop")
+    #if DEBUG
+    /// Set by the demo's `drop*` steps in place of a real drag.
+    var debugDropStage: NotchModel.DropStage?
+    #endif
+    /// How close a dragged file has to come before the notch opens a little toward it.
+    private let dropApproachDistance: CGFloat = 150
 
     init() {
         let metrics = NotchMetrics.current() ?? NotchMetrics(
@@ -551,6 +576,17 @@ final class NotchPanelController {
         panel.contentView = hostingView
         panel.setFrame(model.metrics.canvasFrame, display: false)
         ScreenShareExclusion.apply(to: panel)
+        panel.onImagePaste = { [weak self, weak sessionManager] in
+            guard let self, let sessionManager, self.model.isComposing, sessionManager.isMeetingActive else {
+                return false
+            }
+            let images = ClipboardImageReader.readImages()
+            guard !images.isEmpty else { return false }
+            withAnimation(AttachmentMotion.pop) {
+                sessionManager.pendingQuestionImages.append(contentsOf: images)
+            }
+            return true
+        }
         self.panel = panel
     }
 
@@ -650,6 +686,19 @@ final class NotchPanelController {
         let mouse = NSEvent.mouseLocation
         let isInside = model.isPresented && model.phase == .docked && hitRect().contains(mouse)
 
+        // A file dragged from another app: the notch opens into a drop tray. Taking the mouse
+        // only over the drawn shape lets the drag reach the SwiftUI drop target there, and
+        // the hover state and cursor stay out of it.
+        if updateFileDrag(mouse: mouse) {
+            let ignoresMouse = !isInside
+            if panel.ignoresMouseEvents != ignoresMouse {
+                panel.ignoresMouseEvents = ignoresMouse
+            }
+            hoverCandidateSince = nil
+            outsideSince = nil
+            return
+        }
+
         // A press that started on the notch keeps the mouse until it's released: a fast pull
         // carries the pointer off the notch before the drag gesture reports its first change,
         // and letting go of the mouse then would hand the rest of the drag to whatever is below.
@@ -688,6 +737,53 @@ final class NotchPanelController {
                 outsideSince = now
             }
         }
+    }
+
+    // MARK: - Dropping files
+
+    /// Spots a file or image being dragged anywhere on screen and opens the drop tray as it
+    /// nears the notch. Returns whether a file drag is under way.
+    private func updateFileDrag(mouse: CGPoint) -> Bool {
+        #if DEBUG
+        if let debugDropStage {
+            if debugDropStage != model.dropStage {
+                withAnimation(debugDropStage == .none ? OverlayPhysics.Springs.collapse : OverlayPhysics.Springs.expand) {
+                    model.dropStage = debugDropStage
+                }
+            }
+            if debugDropStage == .none { self.debugDropStage = nil }
+            return false
+        }
+        #endif
+        let pasteboard = NSPasteboard(name: .drag)
+        if NSEvent.pressedMouseButtons & 1 == 0 {
+            dragPasteboardBaseline = pasteboard.changeCount
+            isFileDragActive = false
+        } else if !isFileDragActive, !isTrackingDrag, pasteboard.changeCount != dragPasteboardBaseline {
+            // Type names only: reading the data itself can be refused for another app's drag.
+            let types = pasteboard.types ?? []
+            isFileDragActive = DroppedAttachments.canAccept(pasteboardTypes: types)
+            dragPasteboardBaseline = pasteboard.changeCount
+            let typeList = types.map(\.rawValue).joined(separator: ",")
+            Self.logger.notice("Drag started: accepted=\(self.isFileDragActive, privacy: .public) presented=\(self.model.isPresented, privacy: .public) docked=\(self.model.phase == .docked, privacy: .public) canTakeDrop=\(self.sessionManager?.canTakeDrop == true, privacy: .public) types=\(typeList, privacy: .public)")
+        }
+
+        var stage = NotchModel.DropStage.none
+        if isFileDragActive, model.isPresented, model.phase == .docked,
+           sessionManager?.canTakeDrop == true {
+            let rect = hitRect()
+            if rect.contains(mouse) {
+                stage = .over
+            } else if rect.insetBy(dx: -dropApproachDistance, dy: -dropApproachDistance).contains(mouse) {
+                stage = .near
+            }
+        }
+        if stage != model.dropStage {
+            withAnimation(stage == .none ? OverlayPhysics.Springs.collapse : OverlayPhysics.Springs.expand) {
+                model.dropStage = stage
+            }
+        }
+        return isFileDragActive
     }
 
     // MARK: - Cursor

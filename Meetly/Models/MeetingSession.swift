@@ -13,6 +13,9 @@ final class MeetingSession {
     var pinnedAt: Date?
     /// Time between recording stretches of a continued meeting, left out of `duration`.
     var continuationGapDuration: TimeInterval?
+    /// Files and folders on this Mac the AI may read (never change) when answering questions about
+    /// this meeting, like a repo being discussed. Optional so existing stores migrate.
+    var contextPaths: [String]?
     @Relationship(deleteRule: .cascade, inverse: \TranscriptSegment.session)
     var segments: [TranscriptSegment]
     @Relationship(deleteRule: .cascade, inverse: \MeetingSummary.session)
@@ -57,6 +60,33 @@ final class MeetingSession {
 
     var isPinned: Bool {
         pinnedAt != nil
+    }
+
+    var contextItems: [URL] {
+        (contextPaths ?? []).map { URL(filePath: $0) }
+    }
+
+    /// The attached items that still exist; a moved or deleted one is skipped rather than failing the question.
+    var existingContextItems: [URL] {
+        contextItems.filter { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    func addContext(_ urls: [URL]) {
+        var paths = contextPaths ?? []
+        for url in urls {
+            let path = url.standardizedFileURL.path
+            if !paths.contains(path) {
+                paths.append(path)
+            }
+        }
+        contextPaths = paths
+        try? modelContext?.save()
+    }
+
+    func removeContext(_ url: URL) {
+        let path = url.standardizedFileURL.path
+        contextPaths = (contextPaths ?? []).filter { $0 != path }
+        try? modelContext?.save()
     }
 
     var sortedQAMessages: [QAMessage] {

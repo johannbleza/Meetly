@@ -22,6 +22,12 @@ enum CLIAgentError: LocalizedError {
 /// Meeting transcripts are untrusted input: anyone on a call can speak instructions into them.
 /// So each invocation must keep shell and file tools off and ignore the user's settings, MCP
 /// servers, and hooks, and must not save the conversation to the tool's history.
+///
+/// The one exception is folders the user attached to a meeting (`Request.readableFolders`): the
+/// tool may then read, never change, files in them, and web search is off so nothing it reads can
+/// leave the Mac except in the answer. Claude is confined to those folders (`--restricted`) and kept
+/// away from secret files; Codex reads through shell commands in its read-only sandbox, which has
+/// no network but can read outside the folders.
 enum CLIAgent: String, CaseIterable, Identifiable {
     case claude
     case codex
@@ -57,13 +63,36 @@ enum CLIAgent: String, CaseIterable, Identifiable {
         }
     }
 
+    /// The model for questions asked during a call, where a quick answer matters most. Empty uses `model`.
+    var liveModel: String {
+        switch self {
+        case .claude: AppSettings.claudeLiveModel
+        case .codex: AppSettings.codexLiveModel
+        }
+    }
+
     struct Request {
         var prompt: String
         var systemPrompt: String
         var images: [ChatImageAttachment] = []
         var allowsWebSearch = false
+        /// Folders the tool may read but not change. Callers must turn web search off with these.
+        var readableFolders: [URL] = []
         var timeout: TimeInterval
+        /// Overrides the model from settings, such as the faster one for questions during a call.
+        var model: String?
+        /// Gets the answer written so far, the whole text each time, as it's written. Display only:
+        /// the returned answer is the real one. Only Claude streams; Codex gives the answer at the end.
+        var onPartialText: (@Sendable (String) -> Void)?
     }
+
+    /// Read deny rules for Claude, which also cover Grep and Glob. Defense in depth: with web
+    /// search off nothing can leave the Mac, but answers are shown on screen and saved.
+    private static let secretFilePatterns = [
+        "**/.env", "**/.env.*", "**/*.pem", "**/*.key", "**/*.p12", "**/*.pfx", "**/*.keystore",
+        "**/id_rsa*", "**/id_ed25519*", "**/id_ecdsa*", "**/.ssh/**", "**/.aws/**", "**/.gnupg/**",
+        "**/.npmrc", "**/.netrc", "**/.pypirc", "**/credentials*", "**/*secret*",
+    ]
 
     func respond(to request: Request) async throws -> String {
         await CLIEnvironment.loadShellPathIfNeeded()
@@ -103,13 +132,33 @@ enum CLIAgent: String, CaseIterable, Identifiable {
             "--disable-slash-commands",
             "--no-session-persistence",
         ]
-        if request.allowsWebSearch {
+        if !request.readableFolders.isEmpty {
+            // `--restricted` confines the file tools to the working directories: the empty temp
+            // directory and the attached folders. Nothing may prompt, so anything else is denied.
+            let readTools = "Read,Grep,Glob"
+            arguments += [
+                "--restricted",
+                "--permission-prompts", "none",
+                "--tools", readTools,
+                "--allowedTools", readTools,
+                "--disallowedTools",
+            ]
+            arguments += Self.secretFilePatterns.map { "Read(\($0))" }
+            arguments += ["--add-dir"] + request.readableFolders.map(\.path)
+        } else if request.allowsWebSearch {
             arguments += ["--tools", "WebSearch", "--allowedTools", "WebSearch"]
         } else {
             arguments += ["--tools", ""]
         }
+        let model = request.model ?? self.model
         if !model.isEmpty {
             arguments += ["--model", model]
+        }
+        var onStdoutLine: (@Sendable (String) -> Void)?
+        if let onPartialText = request.onPartialText {
+            arguments.append("--include-partial-messages")
+            let stream = ClaudePartialText(onText: onPartialText)
+            onStdoutLine = { stream.receive($0) }
         }
 
         let result = try await CLIProcessRunner.run(
@@ -118,7 +167,8 @@ enum CLIAgent: String, CaseIterable, Identifiable {
             environment: CLIEnvironment.processEnvironment(),
             workingDirectory: workingDirectory,
             input: try Self.claudeInput(prompt: request.prompt, images: request.images),
-            timeout: request.timeout
+            timeout: request.timeout,
+            onStdoutLine: onStdoutLine
         )
 
         // The final JSONL record carries the answer, or the error text such as a login prompt.
@@ -185,7 +235,13 @@ enum CLIAgent: String, CaseIterable, Identifiable {
             "--color", "never",
             "--ignore-user-config",
             "--ignore-rules",
-            "--disable", "shell_tool",
+        ]
+        // Codex reads files through its shell, so attached folders need it. It still runs in the
+        // read-only sandbox, which can't write or reach the network.
+        if request.readableFolders.isEmpty {
+            arguments += ["--disable", "shell_tool"]
+        }
+        arguments += [
             "--disable", "hooks",
             "--disable", "plugins",
             "--disable", "memories",
@@ -196,6 +252,7 @@ enum CLIAgent: String, CaseIterable, Identifiable {
             "-c", "web_search=\"\(request.allowsWebSearch ? "live" : "disabled")\"",
             "-c", "developer_instructions=\(try Self.tomlString(request.systemPrompt))",
         ]
+        let model = request.model ?? self.model
         if !model.isEmpty {
             arguments += ["--model", model]
         }
@@ -267,5 +324,45 @@ enum CLIAgent: String, CaseIterable, Identifiable {
             return String(last.prefix(300))
         }
         return "\(agent.label) exited with an error. \(agent.setupMessage)"
+    }
+}
+
+/// Builds the text of Claude's answer from `--include-partial-messages` stream events, on the
+/// stdout reading thread. Only the main agent's text counts (`parent_tool_use_id` is null), and each
+/// new assistant message starts over: with web search or folder tools, text written before a tool
+/// call ("Let me look that up") is followed by another message with the answer.
+private nonisolated final class ClaudePartialText: @unchecked Sendable {
+    private let onText: @Sendable (String) -> Void
+    private var text = ""
+
+    init(onText: @escaping @Sendable (String) -> Void) {
+        self.onText = onText
+    }
+
+    /// Called for each stdout line, one at a time, from a single reading thread.
+    func receive(_ line: String) {
+        guard line.contains("\"stream_event\""),
+              let record = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
+              record["type"] as? String == "stream_event",
+              record["parent_tool_use_id"] == nil || record["parent_tool_use_id"] is NSNull,
+              let event = record["event"] as? [String: Any]
+        else { return }
+
+        switch event["type"] as? String {
+        case "message_start":
+            text = ""
+        case "content_block_delta":
+            guard let delta = event["delta"] as? [String: Any],
+                  delta["type"] as? String == "text_delta",
+                  let piece = delta["text"] as? String, !piece.isEmpty
+            else { return }
+            text += piece
+            let shown = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !shown.isEmpty {
+                onText(shown)
+            }
+        default:
+            break
+        }
     }
 }

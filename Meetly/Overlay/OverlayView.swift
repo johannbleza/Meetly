@@ -14,8 +14,9 @@ struct OverlayView: View {
     /// Set by `OverlayPanelController` for the tear-off and dock animations.
     @Environment(OverlayMotion.self) private var motion: OverlayMotion?
     @State private var questionText = ""
-    @State private var pendingImages: [ChatImageAttachment] = []
     @State private var isShowingSettings = false
+    /// Something is being dragged over the panel.
+    @State private var isDropTargeted = false
     /// The question field stays folded into the "Ask" chip until clicked, like the notch.
     @State private var isComposing = false
     @State private var isFollowingLive = true
@@ -81,6 +82,7 @@ struct OverlayView: View {
             .frame(width: OverlayGlassStyle.panelWidth)
             .fixedSize(horizontal: false, vertical: true)
             .overlayGlassPanel(cornerRadius: Self.idleCornerRadius)
+            .modifier(dropTarget(cornerRadius: Self.idleCornerRadius))
             .overlayMotionChrome(motion, cornerRadius: Self.idleCornerRadius)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { motion?.panelHeight = $0 }
             .shadow(color: .black.opacity(0.12), radius: 16, y: 6)
@@ -95,7 +97,8 @@ struct OverlayView: View {
             OverlayMeetingToolbar(
                 sessionManager: sessionManager,
                 isShowingSettings: $isShowingSettings,
-                isFolded: isFolded
+                isFolded: isFolded,
+                onShowHistory: openComposerForFollowUp
             )
 
             // Outside the foldable area so the countdown stays visible when folded.
@@ -120,12 +123,16 @@ struct OverlayView: View {
                 if isComposing {
                     OverlayInputBar(
                         text: $questionText,
-                        pendingImages: $pendingImages,
-                        isDisabled: sessionManager.isAwaitingAnswer || !sessionManager.isMeetingActive,
+                        pendingImages: $sessionManager.pendingQuestionImages,
+                        isDisabled: !sessionManager.isMeetingActive,
+                        isSendBlocked: sessionManager.isAwaitingAnswer,
+                        contextItems: sessionManager.contextItems,
+                        onAddContext: { Task { await sessionManager.addContext() } },
+                        onRemoveContext: sessionManager.removeContext,
                         onCancel: cancelComposing,
                         focusOnAppear: true
                     ) { question, images in
-                        withAnimation(OverlayGlassStyle.resizeAnimation) { isComposing = false }
+                        // The field stays open for follow-ups until it's cancelled or the chat is closed.
                         Task { await sessionManager.askQuestion(question, images: images) }
                     }
                     .padding(.top, 2)
@@ -157,6 +164,7 @@ struct OverlayView: View {
         .frame(width: OverlayGlassStyle.panelWidth, alignment: .top)
         .fixedSize(horizontal: false, vertical: true)
         .overlayGlassPanel()
+        .modifier(dropTarget(cornerRadius: OverlayGlassStyle.cornerRadius))
         .overlayMotionChrome(motion)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { motion?.panelHeight = $0 }
         .shadow(color: .black.opacity(0.12), radius: 16, y: 6)
@@ -166,11 +174,15 @@ struct OverlayView: View {
                 guard !sessionManager.isAwaitingAnswer, sessionManager.isMeetingActive else { return }
                 let attachments = ClipboardImageReader.readImages()
                 guard !attachments.isEmpty else { return }
-                withAnimation(OverlayGlassStyle.resizeAnimation) {
-                    pendingImages.append(contentsOf: attachments)
+                withAnimation(AttachmentMotion.pop) {
+                    sessionManager.pendingQuestionImages.append(contentsOf: attachments)
                     isComposing = true
                 }
             }
+        }
+        .onChange(of: sessionManager.composeRequest) {
+            if !isComposing { questionText = "" }
+            withAnimation(OverlayGlassStyle.resizeAnimation) { isComposing = true }
         }
         .onChange(of: sessionManager.activeAnswer) { _, answer in
             if answer == nil {
@@ -186,7 +198,7 @@ struct OverlayView: View {
         .animation(OverlayGlassStyle.resizeAnimation, value: isComposing)
         .animation(OverlayGlassStyle.resizeAnimation, value: hasQuestionContext)
         .animation(OverlayGlassStyle.resizeAnimation, value: scrollAreaHeight)
-        .animation(OverlayGlassStyle.resizeAnimation, value: pendingImages.map(\.id))
+        .animation(OverlayGlassStyle.resizeAnimation, value: sessionManager.pendingQuestionImages.map(\.id))
     }
 
     private func autoStopBanner(
@@ -236,6 +248,7 @@ struct OverlayView: View {
 
             Button {
                 sessionManager.dismissActiveAnswer()
+                cancelComposing()
             } label: {
                 Image(systemName: "xmark")
             }
@@ -312,7 +325,8 @@ struct OverlayView: View {
                             priorConversation
                         }
 
-                        if sessionManager.isAwaitingAnswer {
+                        // A streamed answer shows as it's written, while the question is still awaiting it.
+                        if sessionManager.isAwaitingAnswer, sessionManager.activeAnswer == nil {
                             HStack(spacing: 10) {
                                 ProgressView()
                                     .controlSize(.regular)
@@ -426,9 +440,13 @@ struct OverlayView: View {
                     scrollToAnswer(proxy: proxy)
                 }
             }
-            .onChange(of: sessionManager.activeAnswer) { _, answer in
+            .onChange(of: sessionManager.activeAnswer) { old, answer in
                 if answer != nil {
-                    scrollToAnswer(proxy: proxy)
+                    // Once per answer: a streamed answer changes every few words, and overlapping
+                    // animated scrolls make the text shake.
+                    if old == nil {
+                        scrollToAnswer(proxy: proxy)
+                    }
                 } else if !sessionManager.isAwaitingAnswer {
                     resumeFollowingLive(proxy: proxy)
                 }
@@ -506,10 +524,10 @@ struct OverlayView: View {
                 withAnimation(OverlayGlassStyle.resizeAnimation) { isComposing = true }
             }
             actionButton("What to say", icon: "text.quote") {
-                Task { await sessionManager.askQuestion(OverlayQuickPrompt.whatToSay) }
+                askQuickPrompt(OverlayQuickPrompt.whatToSay)
             }
             actionButton("Recap", icon: "arrow.clockwise") {
-                Task { await sessionManager.askQuestion(OverlayQuickPrompt.recap) }
+                askQuickPrompt(OverlayQuickPrompt.recap)
             }
             actionButton("Screen", icon: "camera.viewfinder", action: askAboutScreen)
                 .disabled(sessionManager.state != .recording || sessionManager.isCapturingScreen)
@@ -521,10 +539,56 @@ struct OverlayView: View {
         .padding(.bottom, 12)
     }
 
+    /// Asks right away and opens the question field, so a follow-up can be typed under the answer.
+    private func askQuickPrompt(_ prompt: String) {
+        openComposerForFollowUp()
+        Task { await sessionManager.askQuestion(prompt) }
+    }
+
+    private func openComposerForFollowUp() {
+        questionText = ""
+        withAnimation(OverlayGlassStyle.resizeAnimation) { isComposing = true }
+    }
+
     private func cancelComposing() {
         questionText = ""
-        pendingImages = []
+        sessionManager.pendingQuestionImages = []
         withAnimation(OverlayGlassStyle.resizeAnimation) { isComposing = false }
+    }
+
+    private var canTakeDrop: Bool {
+        sessionManager.canTakeDrop && !(sessionManager.isMeetingActive && isFolded)
+    }
+
+    private func dropTarget(cornerRadius: CGFloat) -> OverlayDropTarget {
+        OverlayDropTarget(
+            isTargeted: dropTargetBinding,
+            cornerRadius: cornerRadius,
+            startsMeeting: !sessionManager.isMeetingActive,
+            onDrop: handleDrop
+        )
+    }
+
+    /// Only lights up for drops it will take.
+    private var dropTargetBinding: Binding<Bool> {
+        Binding(
+            get: { isDropTargeted },
+            set: { isDropTargeted = $0 && canTakeDrop }
+        )
+    }
+
+    /// Images go with the next question, like a paste; files and folders are attached to the meeting.
+    private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard canTakeDrop else { return false }
+        Task {
+            let dropped = await DroppedAttachments.load(from: providers)
+            guard !dropped.isEmpty else { return }
+            if sessionManager.isMeetingActive {
+                OverlayPanelController.shared.activateForInput()
+            }
+            await sessionManager.attachDropped(dropped)
+        }
+        return true
     }
 
     /// Sends right away, using anything already typed or pasted in the input bar.
@@ -533,9 +597,11 @@ struct OverlayView: View {
             guard let screenshot = await sessionManager.captureScreenForQuestion() else { return }
             let typed = questionText.trimmingCharacters(in: .whitespacesAndNewlines)
             let question = typed.isEmpty ? OverlayQuickPrompt.screen : typed
-            let images = pendingImages + [screenshot]
+            let images = sessionManager.pendingQuestionImages + [screenshot]
             questionText = ""
-            pendingImages = []
+            sessionManager.pendingQuestionImages = []
+            // Opened only now: the capture and the share picker want the panel left alone.
+            openComposerForFollowUp()
             await sessionManager.askQuestion(question, images: images)
         }
     }
@@ -551,6 +617,28 @@ struct OverlayView: View {
         }
         .buttonStyle(NotchPressStyle())
         .disabled(sessionManager.isAwaitingAnswer || !sessionManager.isMeetingActive)
+    }
+}
+
+/// The floating overlay's drop target: the panel leans toward the drag a little, like a Dock
+/// icon taking a drop, and shows the same tray as the notch.
+private struct OverlayDropTarget: ViewModifier {
+    @Binding var isTargeted: Bool
+    let cornerRadius: CGFloat
+    let startsMeeting: Bool
+    let onDrop: ([NSItemProvider]) -> Bool
+
+    func body(content: Content) -> some View {
+        content
+            .overlay {
+                if isTargeted {
+                    AttachmentDropHighlight(cornerRadius: cornerRadius, startsMeeting: startsMeeting)
+                        .transition(.opacity.combined(with: .scale(scale: 0.97)))
+                }
+            }
+            .scaleEffect(isTargeted ? 1.015 : 1, anchor: .top)
+            .animation(AttachmentMotion.target, value: isTargeted)
+            .onDrop(of: DroppedAttachments.acceptedTypes, isTargeted: $isTargeted, perform: onDrop)
     }
 }
 

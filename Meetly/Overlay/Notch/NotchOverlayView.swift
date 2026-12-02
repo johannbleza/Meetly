@@ -10,6 +10,8 @@ enum NotchContent: Int, Comparable {
     case idlePrompt
     case expanded
     case answer
+    /// A file is being dragged to the notch: it opens into a drop tray over everything else.
+    case dropTray
 
     static func < (lhs: NotchContent, rhs: NotchContent) -> Bool {
         lhs.rawValue < rhs.rawValue
@@ -56,6 +58,9 @@ struct NotchOverlayView: View {
             break
         }
         guard model.isPresented else { return .retracted }
+        if model.dropStage != .none {
+            return .dropTray
+        }
         guard sessionManager.isMeetingActive else { return .idlePrompt }
         if sessionManager.activeAnswer != nil || sessionManager.isAwaitingAnswer {
             return .answer
@@ -111,6 +116,7 @@ struct NotchOverlayView: View {
         .background {
             shape.fill(.black)
         }
+        .onDrop(of: DroppedAttachments.acceptedTypes, isTargeted: nil, perform: handleDrop)
         .onGeometryChange(for: CGRect.self) { proxy in
             proxy.frame(in: .global)
         } action: { frame in
@@ -120,6 +126,8 @@ struct NotchOverlayView: View {
         .opacity(metrics.hasHardwareNotch || content != .retracted ? 1 : 0)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .animation(animation(to: content, from: previousContent), value: content)
+        // Near → over grows the tray within the same state.
+        .animation(OverlayPhysics.Springs.expand, value: model.dropStage)
         .onChange(of: content, initial: true) { oldContent, newContent in
             if newContent > oldContent, newContent > .receptive, model.pull == .zero {
                 playSplash()
@@ -131,6 +139,13 @@ struct NotchOverlayView: View {
             // Leaving the answer for the small notch: the next hover opens at its normal size.
             if !grows, model.historyHeight != 0 {
                 model.historyHeight = 0
+            }
+        }
+        .onChange(of: sessionManager.composeRequest) {
+            guard model.phase == .docked, model.isPresented, sessionManager.isMeetingActive else { return }
+            if !model.isComposing { draftQuestion = "" }
+            withAnimation(OverlayPhysics.Springs.content) {
+                controller.beginComposing()
             }
         }
         .onChange(of: sessionManager.liveCaptions.isEmpty) { _, isEmpty in
@@ -160,6 +175,7 @@ struct NotchOverlayView: View {
         case .idlePrompt: max(notch + 2 * 130, 460)
         case .expanded: max(notch + 2 * 168, 520)
         case .answer: max(notch + 2 * 178, 540)
+        case .dropTray: model.dropStage == .over ? max(notch + 2 * 168, 520) : max(notch + 2 * 130, 440)
         }
         return width + 40 * model.absorbPulse
     }
@@ -274,6 +290,11 @@ struct NotchOverlayView: View {
             elapsedTime
         case .expanded:
             HStack(spacing: 0) {
+                NotchIconButton(systemImage: "clock.arrow.circlepath", help: "Chat history") {
+                    sessionManager.showChatHistory()
+                    startQuestion()
+                }
+                .disabled(!sessionManager.hasChatHistory || sessionManager.isAwaitingAnswer)
                 NotchIconButton(systemImage: "stop.fill", help: "Stop meeting", tint: .red) {
                     Task { await sessionManager.stopMeeting() }
                 }
@@ -322,7 +343,7 @@ struct NotchOverlayView: View {
             VStack(alignment: .leading, spacing: 10) {
                 transcriptArea(previousLineSlots: 3)
                 if model.isComposing {
-                    questionField
+                    composer
                 } else {
                     quickActions
                 }
@@ -340,12 +361,29 @@ struct NotchOverlayView: View {
                     .fill(.white.opacity(0.1))
                     .frame(height: 1)
                 transcriptArea(previousLineSlots: 1)
+                // Follow-ups are asked at the bottom, under the transcript, until the field is
+                // cancelled or the answer is closed.
+                if model.isComposing {
+                    composer
+                }
                 countdownRow
                 grabber
             }
             .padding(.horizontal, 18)
             .padding(.top, 3)
             .transition(Self.contentTransition)
+        case .dropTray:
+            let isOver = model.dropStage == .over
+            AttachmentDropPrompt(
+                isCompact: !isOver,
+                cornerRadius: 14,
+                startsMeeting: !sessionManager.isMeetingActive
+            )
+                .frame(height: isOver ? 118 : 40)
+                .padding(.horizontal, 14)
+                .padding(.top, 4)
+                .padding(.bottom, 14)
+                .transition(Self.contentTransition)
         case .idlePrompt:
             OverlayIdlePrompt(sessionManager: sessionManager)
                 .padding(.horizontal, 18)
@@ -434,6 +472,45 @@ struct NotchOverlayView: View {
             .help("Drag to see more of the transcript. Double-click to reset.")
     }
 
+    /// The question field, with what goes with the question on its own row above it, as in the
+    /// floating overlay.
+    private var composer: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if !AttachmentTray.isEmpty(contextItems: sessionManager.contextItems, images: pendingImages.wrappedValue) {
+                AttachmentTray(
+                    contextItems: sessionManager.contextItems,
+                    images: pendingImages,
+                    style: .notch,
+                    onRemoveContext: sessionManager.removeContext
+                )
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            questionField
+        }
+        .animation(AttachmentMotion.pop, value: sessionManager.contextItems)
+        .animation(AttachmentMotion.pop, value: sessionManager.pendingQuestionImages.map(\.id))
+    }
+
+    private var pendingImages: Binding<[ChatImageAttachment]> {
+        Binding(
+            get: { sessionManager.pendingQuestionImages },
+            set: { sessionManager.pendingQuestionImages = $0 }
+        )
+    }
+
+    /// Images go with the next question, files and folders are attached; then the field opens.
+    private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard sessionManager.canTakeDrop else { return false }
+        withAnimation(OverlayPhysics.Springs.content) {
+            model.dropStage = .none
+        }
+        Task {
+            let dropped = await DroppedAttachments.load(from: providers)
+            await sessionManager.attachDropped(dropped)
+        }
+        return true
+    }
+
     /// Same height as the chip row, so opening the field doesn't move the notch.
     private var questionField: some View {
         HStack(spacing: 8) {
@@ -456,13 +533,20 @@ struct NotchOverlayView: View {
                 cancelQuestion()
                 return .handled
             }
+            AddContextButton(
+                items: sessionManager.contextItems,
+                style: .notch,
+                showsItems: false,
+                onAdd: { Task { await sessionManager.addContext() } },
+                onRemove: sessionManager.removeContext
+            )
             Button(action: sendQuestion) {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.system(size: 17))
-                    .foregroundStyle(.white.opacity(trimmedDraft.isEmpty ? 0.25 : 0.95))
+                    .foregroundStyle(.white.opacity(canSend ? 0.95 : 0.25))
             }
             .buttonStyle(NotchPressStyle())
-            .disabled(trimmedDraft.isEmpty)
+            .disabled(!canSend || sessionManager.isAwaitingAnswer)
             NotchIconButton(systemImage: "xmark", help: "Cancel", action: cancelQuestion)
         }
         .padding(.leading, 10)
@@ -480,6 +564,10 @@ struct NotchOverlayView: View {
         draftQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private var canSend: Bool {
+        !trimmedDraft.isEmpty || !sessionManager.pendingQuestionImages.isEmpty
+    }
+
     private func startQuestion() {
         draftQuestion = ""
         withAnimation(OverlayPhysics.Springs.content) {
@@ -487,16 +575,27 @@ struct NotchOverlayView: View {
         }
     }
 
+    /// Keeps the field open: the answer shows above it, and a follow-up can be typed right away.
     private func sendQuestion() {
-        let question = trimmedDraft
-        guard !question.isEmpty else { return }
+        guard canSend, !sessionManager.isAwaitingAnswer else { return }
+        let images = sessionManager.pendingQuestionImages
+        let question = trimmedDraft.isEmpty
+            ? (images.count > 1 ? "What can you tell me about these images?" : "What can you tell me about this image?")
+            : trimmedDraft
         draftQuestion = ""
-        controller.endComposing()
-        Task { await sessionManager.askQuestion(question) }
+        sessionManager.pendingQuestionImages = []
+        Task { await sessionManager.askQuestion(question, images: images) }
+    }
+
+    /// Asks right away and opens the question field under the answer for a follow-up.
+    private func askQuickPrompt(_ prompt: String) {
+        startQuestion()
+        Task { await sessionManager.askQuestion(prompt) }
     }
 
     private func cancelQuestion() {
         draftQuestion = ""
+        sessionManager.pendingQuestionImages = []
         withAnimation(OverlayPhysics.Springs.content) {
             controller.endComposing()
         }
@@ -506,10 +605,10 @@ struct NotchOverlayView: View {
         HStack(spacing: 6) {
             NotchChip(title: "Ask", systemImage: "text.bubble", action: startQuestion)
             NotchChip(title: "What to say", systemImage: "text.quote") {
-                Task { await sessionManager.askQuestion(OverlayQuickPrompt.whatToSay) }
+                askQuickPrompt(OverlayQuickPrompt.whatToSay)
             }
             NotchChip(title: "Recap", systemImage: "arrow.clockwise") {
-                Task { await sessionManager.askQuestion(OverlayQuickPrompt.recap) }
+                askQuickPrompt(OverlayQuickPrompt.recap)
             }
             NotchChip(title: "Screen", systemImage: "camera.viewfinder", action: askAboutScreen)
                 .disabled(sessionManager.state != .recording || sessionManager.isCapturingScreen)
@@ -518,8 +617,17 @@ struct NotchOverlayView: View {
         .disabled(sessionManager.isAwaitingAnswer)
     }
 
+    /// Earlier questions and answers in this chat; the latest question and answer show below them.
+    private var priorConversation: [ChatMessage] {
+        let messages = sessionManager.overlayQAMessages
+        return Array(messages.dropLast(sessionManager.isAwaitingAnswer ? 1 : 2))
+    }
+
     private var answerBody: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if !priorConversation.isEmpty {
+                NotchChatHistory(messages: priorConversation)
+            }
             HStack(alignment: .center, spacing: 6) {
                 if let question = sessionManager.activeQuestion {
                     Text(question)
@@ -533,10 +641,12 @@ struct NotchOverlayView: View {
                 Spacer(minLength: 0)
                 NotchIconButton(systemImage: "xmark", help: "Close") {
                     sessionManager.dismissActiveAnswer()
+                    cancelQuestion()
                 }
             }
 
-            if sessionManager.isAwaitingAnswer {
+            // A streamed answer shows as it's written, while the question is still awaiting it.
+            if sessionManager.isAwaitingAnswer, sessionManager.activeAnswer == nil {
                 HStack(spacing: 8) {
                     Image(systemName: "ellipsis.bubble")
                         .font(.system(size: 13, weight: .semibold))
@@ -590,7 +700,13 @@ struct NotchOverlayView: View {
     private func askAboutScreen() {
         Task {
             guard let screenshot = await sessionManager.captureScreenForQuestion() else { return }
-            await sessionManager.askQuestion(OverlayQuickPrompt.screen, images: [screenshot])
+            // Opened only now: the capture and the share picker want the panel left alone.
+            // Same as the floating overlay: anything typed or attached goes with the screenshot.
+            let question = trimmedDraft.isEmpty ? OverlayQuickPrompt.screen : trimmedDraft
+            let images = sessionManager.pendingQuestionImages + [screenshot]
+            sessionManager.pendingQuestionImages = []
+            startQuestion()
+            await sessionManager.askQuestion(question, images: images)
         }
     }
 }

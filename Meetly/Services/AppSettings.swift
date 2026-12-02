@@ -37,16 +37,40 @@ enum AppSettings {
         set { defaults.set(newValue.rawValue, forKey: "aiProvider") }
     }
 
-    /// A model name or alias passed to Claude Code. Sonnet keeps live answers quick.
+    /// A model name or alias passed to Claude Code, for summaries and questions after a meeting.
     static var claudeModel: String {
         get { defaults.string(forKey: "claudeModel") ?? "sonnet" }
         set { defaults.set(newValue, forKey: "claudeModel") }
+    }
+
+    /// The Claude model for questions asked during a call. Haiku gets short answers back sooner.
+    /// Empty uses `claudeModel`.
+    static var claudeLiveModel: String {
+        get { defaults.string(forKey: "claudeLiveModel") ?? "haiku" }
+        set { defaults.set(newValue, forKey: "claudeLiveModel") }
     }
 
     /// A model name passed to Codex. Empty uses the tool's default.
     static var codexModel: String {
         get { defaults.string(forKey: "codexModel") ?? "" }
         set { defaults.set(newValue, forKey: "codexModel") }
+    }
+
+    /// The Codex model for questions asked during a call. Empty uses `codexModel`: Codex's default
+    /// is already its fast everyday model. A name the account doesn't offer falls back to it too.
+    static var codexLiveModel: String {
+        get { defaults.string(forKey: "codexLiveModel") ?? "" }
+        set { defaults.set(newValue, forKey: "codexLiveModel") }
+    }
+
+    /// When the selected tool can't answer (not installed, signed out, out of usage), try the other
+    /// tool, then Apple Intelligence. Sends the meeting to the other tool's company when it kicks in.
+    static var aiFallbackEnabled: Bool {
+        get {
+            if defaults.object(forKey: "aiFallbackEnabled") == nil { return true }
+            return defaults.bool(forKey: "aiFallbackEnabled")
+        }
+        set { defaults.set(newValue, forKey: "aiFallbackEnabled") }
     }
 
     /// When enabled, Claude and Codex Q&A may search the web for questions that need current or external knowledge.

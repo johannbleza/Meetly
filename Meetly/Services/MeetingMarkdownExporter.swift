@@ -1,6 +1,30 @@
 import AppKit
+import CoreTransferable
 import Foundation
+import SwiftData
 import UniformTypeIdentifiers
+
+/// A meeting shared as Markdown, rendered only when it's actually shared. `ShareLink` evaluates
+/// its item on every render, and the Markdown walks the whole transcript, which froze the
+/// meeting page after long meetings. Holds only Sendable handles to the meeting.
+nonisolated struct MeetingMarkdownShareItem: Transferable {
+    let sessionID: PersistentIdentifier
+    let container: ModelContainer
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .utf8PlainText) { item in
+            Data(await item.markdown().utf8)
+        }
+    }
+
+    private func markdown() async -> String {
+        await MainActor.run {
+            guard let session = container.mainContext.model(for: sessionID) as? MeetingSession,
+                  !session.isDeleted else { return "" }
+            return MeetingMarkdownExporter.markdown(for: session)
+        }
+    }
+}
 
 enum MeetingMarkdownExporter {
     static func markdown(for session: MeetingSession) -> String {
