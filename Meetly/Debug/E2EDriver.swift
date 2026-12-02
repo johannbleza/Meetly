@@ -97,6 +97,15 @@ final class E2EDriver {
         case "home":
             MainWindowController.shared.showMainWindow()
             return nil
+        case "pause":
+            await sessionManager.pauseMeeting()
+            return "\(sessionManager.state)"
+        case "resume":
+            await sessionManager.resumeMeeting()
+            return "\(sessionManager.state)"
+        case "mute":
+            sessionManager.setMicrophoneMuted(argument != "off")
+            return nil
         case "state":
             return "\(sessionManager.state)"
         case "quit":

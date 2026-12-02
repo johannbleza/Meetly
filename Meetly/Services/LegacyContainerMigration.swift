@@ -33,6 +33,11 @@ nonisolated enum AppStoragePaths {
         root.appending(path: "DroppedImages", directoryHint: .isDirectory)
     }
 
+    /// Saved meeting audio, one folder per meeting (`MeetingAudioLibrary`).
+    static var meetingAudio: URL {
+        root.appending(path: "Audio", directoryHint: .isDirectory)
+    }
+
     static var whisperModels: URL {
         defaultRoot.appending(path: "WhisperModels", directoryHint: .isDirectory)
     }

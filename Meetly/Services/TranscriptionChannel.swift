@@ -31,7 +31,8 @@ enum TranscriptionEngine: String, CaseIterable, Identifiable {
 /// Result callbacks are delivered on the MainActor.
 nonisolated protocol TranscriptionChannel: AnyObject, Sendable {
     var onPartialResult: ((String) -> Void)? { get set }
-    var onFinalResult: ((String) -> Void)? { get set }
+    /// The final text, and when its speech started (wall clock), if the channel knows.
+    var onFinalResult: ((String, Date?) -> Void)? { get set }
 
     func start() async throws
     func feed(_ buffer: AVAudioPCMBuffer)

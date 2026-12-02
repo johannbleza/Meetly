@@ -21,12 +21,14 @@ enum SessionActions {
     }
 
     static func delete(_ session: MeetingSession, context: ModelContext) {
+        MeetingAudioLibrary.delete(for: session.id)
         context.delete(session)
         save(context)
     }
 
     static func deleteAllArchived(_ sessions: [MeetingSession], context: ModelContext) {
         for session in sessions {
+            MeetingAudioLibrary.delete(for: session.id)
             context.delete(session)
         }
         save(context)

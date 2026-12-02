@@ -69,6 +69,9 @@ struct SettingsView: View {
     @State private var overlayOpacity = AppSettings.overlayOpacity
     @State private var hideFromScreenShare = AppSettings.hideFromScreenShare
     @State private var captureMeetingAudioByDefault = AppSettings.captureMeetingAudioByDefault
+    @State private var saveMeetingAudio = AppSettings.saveMeetingAudio
+    @State private var savedAudioBytes: Int64?
+    @State private var isConfirmingDeleteAudio = false
     @State private var detectMeetings = AppSettings.detectMeetings
     @State private var autoStopWhenCallEnds = AppSettings.autoStopWhenCallEnds
     @State private var idleRecordingStopMinutes = AppSettings.idleRecordingStopMinutes
@@ -126,6 +129,7 @@ struct SettingsView: View {
             AppSettings.captureMeetingAudioByDefault = newValue
         }
         .onChange(of: detectMeetings) { _, newValue in AppSettings.detectMeetings = newValue }
+        .onChange(of: saveMeetingAudio) { _, newValue in AppSettings.saveMeetingAudio = newValue }
         .onChange(of: autoStopWhenCallEnds) { _, newValue in AppSettings.autoStopWhenCallEnds = newValue }
         .onChange(of: idleRecordingStopMinutes) { _, newValue in AppSettings.idleRecordingStopMinutes = newValue }
     }
@@ -421,6 +425,10 @@ struct SettingsView: View {
         }
     }
 
+    private func measureSavedAudio() async {
+        savedAudioBytes = await Task.detached(priority: .utility) { MeetingAudioLibrary.totalSize() }.value
+    }
+
     // MARK: Meetings
 
     @ViewBuilder
@@ -441,6 +449,35 @@ struct SettingsView: View {
                     ScreenCapturePermission.openSystemSettings()
                 }
             }
+        }
+
+        SettingsSection("Recordings", footer: "Audio is saved on this Mac only and deleted with its meeting.") {
+            SettingsRow(
+                title: "Save meeting audio",
+                subtitle: "Keeps each meeting's audio so you can play it back from the transcript. Applies from your next recording."
+            ) {
+                settingsSwitch("Save meeting audio", isOn: $saveMeetingAudio)
+            }
+
+            SettingsRow(
+                title: "Saved audio",
+                subtitle: savedAudioBytes.map { $0 == 0 ? "No audio saved." : "\(ByteCountFormatter.string(fromByteCount: $0, countStyle: .file)) on this Mac." } ?? "Measuring…"
+            ) {
+                Button("Delete All Audio…") { isConfirmingDeleteAudio = true }
+                    .disabled((savedAudioBytes ?? 0) == 0)
+            }
+        }
+        .task { await measureSavedAudio() }
+        .alert("Delete all saved audio?", isPresented: $isConfirmingDeleteAudio) {
+            Button("Delete All Audio", role: .destructive) {
+                Task {
+                    await Task.detached { MeetingAudioLibrary.deleteAll() }.value
+                    await measureSavedAudio()
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Transcripts and summaries are kept; only the recordings are removed. This cannot be undone.")
         }
 
         SettingsSection(

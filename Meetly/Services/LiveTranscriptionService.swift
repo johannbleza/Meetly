@@ -53,7 +53,7 @@ final class LiveTranscriptionService {
     private(set) var fallbackNotice: String?
 
     var onPartialResult: ((String, Speaker) -> Void)?
-    var onFinalResult: ((String, Speaker) -> Void)?
+    var onFinalResult: ((String, Speaker, Date?) -> Void)?
     var onSystemChannelError: ((Error) -> Void)?
 
     func prepare() async throws {
@@ -171,8 +171,8 @@ final class LiveTranscriptionService {
         channel.onPartialResult = { [weak self] text in
             self?.onPartialResult?(text, speaker)
         }
-        channel.onFinalResult = { [weak self] text in
-            self?.onFinalResult?(text, speaker)
+        channel.onFinalResult = { [weak self] text, spokenAt in
+            self?.onFinalResult?(text, speaker, spokenAt)
         }
     }
 }

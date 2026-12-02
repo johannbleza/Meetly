@@ -93,7 +93,7 @@ enum MeetingMarkdownExporter {
         session.segments
             .sorted { $0.timestamp < $1.timestamp }
             .map { segment in
-                let elapsed = elapsedTimestamp(segment.timestamp, since: session.startedAt)
+                let elapsed = elapsedTimestamp(segment.startTime, since: session.startedAt)
                 return "\(segment.speaker.label) (\(elapsed)): \(segment.text)"
             }
             .joined(separator: "\n\n")

@@ -123,6 +123,12 @@ struct HomeShellView: View {
             )
             .background(alignment: .topLeading) { keyboardShortcuts }
             .onAppear {
+                #if DEBUG
+                E2EDriver.shared.register("settings") { [openWindow] _ in
+                    SettingsWindow.open(with: openWindow)
+                    return nil
+                }
+                #endif
                 search.attach(to: modelContext.container)
                 mouseNavigation.start(back: goBack, forward: goForward)
             }
@@ -168,7 +174,7 @@ struct HomeShellView: View {
                     deletePendingSession()
                 }
             } message: {
-                Text("This permanently removes the meeting and its transcript. This cannot be undone.")
+                Text("This permanently removes the meeting, its transcript and its saved audio. This cannot be undone.")
             }
     }
 

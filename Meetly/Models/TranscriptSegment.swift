@@ -35,7 +35,13 @@ final class TranscriptSegment {
     var timestamp: Date
     var speakerRaw: String
     var isFinal: Bool
+    /// When the speech started; `timestamp` is when its transcript arrived, seconds later.
+    /// Optional so existing stores migrate (older lines only have `timestamp`).
+    var spokenAt: Date?
     var session: MeetingSession?
+
+    /// When this line was said, as near as is known.
+    var startTime: Date { spokenAt ?? timestamp }
 
     var speaker: Speaker {
         get { Speaker(rawValue: speakerRaw) ?? .other }

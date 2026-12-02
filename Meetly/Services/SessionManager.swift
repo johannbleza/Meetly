@@ -80,6 +80,7 @@ final class SessionManager {
 
     private let audioCaptureService = AudioCaptureService()
     private let audioSourceRouter = AudioSourceRouter()
+    private let audioRecorder = MeetingAudioRecorder()
     private let transcriptionService = LiveTranscriptionService()
     private let aiService = AIService()
     private let meetingDetector = MeetingDetector()
@@ -130,6 +131,7 @@ final class SessionManager {
     private let idleStopCountdown: TimeInterval = 60
 
     private struct Continuation {
+        let startedAt = Date()
         let segmentCountAtStart: Int
         let previousEndedAt: Date?
         let previousGapDuration: TimeInterval?
@@ -138,6 +140,7 @@ final class SessionManager {
     private struct HeldMicFinal {
         let text: String
         let receivedAt: Date
+        let spokenAt: Date?
     }
 
     var isMeetingActive: Bool {
@@ -174,8 +177,21 @@ final class SessionManager {
         aiService.availabilityMessage
     }
 
+    private func beginAudioRun(for session: MeetingSession) {
+        guard AppSettings.saveMeetingAudio else { return }
+        audioRecorder.beginRun(sessionID: session.id)
+    }
+
     func configure(modelContext: ModelContext) {
         self.modelContext = modelContext
+        // Audio of meetings deleted while Meets wasn't running, or by a version that didn't save audio.
+        // Skipped if the meetings can't be read: everything would look orphaned.
+        if let sessions = try? modelContext.fetch(FetchDescriptor<MeetingSession>()) {
+            let sessionIDs = Set(sessions.map(\.id))
+            Task.detached(priority: .utility) {
+                MeetingAudioLibrary.removeOrphans(keeping: sessionIDs)
+            }
+        }
         meetingDetector.onUpdate = { [weak self] in
             self?.reconcileDetection()
         }
@@ -352,6 +368,7 @@ final class SessionManager {
         try? modelContext.save()
 
         currentSession = session
+        beginAudioRun(for: session)
         // Shifted by the gap so the timer picks up where the earlier recording left off.
         sessionStartedAt = session.startedAt.addingTimeInterval(session.continuationGapDuration ?? 0)
         state = .recording
@@ -365,8 +382,8 @@ final class SessionManager {
                 self?.handlePartialTranscript(text: text, speaker: speaker)
             }
 
-            transcriptionService.onFinalResult = { [weak self] text, speaker in
-                self?.handleFinalTranscript(text: text, speaker: speaker)
+            transcriptionService.onFinalResult = { [weak self] text, speaker, spokenAt in
+                self?.handleFinalTranscript(text: text, speaker: speaker, spokenAt: spokenAt)
             }
 
             transcriptionService.onSystemChannelError = { [weak self] error in
@@ -462,10 +479,13 @@ final class SessionManager {
         let router = audioSourceRouter
         let transcription = transcriptionService
 
+        let recorder = audioRecorder
         router.onMicBuffer = { buffer in
+            recorder.write(buffer, from: .mic)
             transcription.feedMicBuffer(buffer)
         }
         router.onSystemBuffer = { buffer in
+            recorder.write(buffer, from: .system)
             transcription.feedSystemBuffer(buffer)
         }
 
@@ -523,6 +543,7 @@ final class SessionManager {
 
         await audioCaptureService.pause()
         await transcriptionService.pause()
+        await audioRecorder.finishRun()
         releaseHeldMicFinals()
         finalizePartialMessages()
         liveCaptions = []
@@ -536,6 +557,7 @@ final class SessionManager {
 
         do {
             try await transcriptionService.resume()
+            if let currentSession { beginAudioRun(for: currentSession) }
             prepareForContentSharingPicker()
             if let warning = try await audioCaptureService.resume() {
                 warningMessage = warning
@@ -566,6 +588,7 @@ final class SessionManager {
 
         await audioCaptureService.stop()
         await transcriptionService.stop()
+        await audioRecorder.finishRun()
         releaseHeldMicFinals()
 
         overlayPresentation = .hidden
@@ -580,11 +603,13 @@ final class SessionManager {
         if let currentSession, let continuation,
            currentSession.segments.count == continuation.segmentCountAtStart {
             // Nothing new was recorded: leave the earlier meeting, and its summary, untouched.
+            MeetingAudioLibrary.deleteRuns(for: currentSession.id, since: continuation.startedAt)
             currentSession.endedAt = continuation.previousEndedAt
             currentSession.continuationGapDuration = continuation.previousGapDuration
             try? modelContext?.save()
         } else if let currentSession, !hasTranscript(currentSession) {
             // No await until currentSession clears below, so a late transcript can't reach the deleted session.
+            MeetingAudioLibrary.delete(for: currentSession.id)
             modelContext?.delete(currentSession)
             try? modelContext?.save()
         } else if let currentSession {
@@ -1123,14 +1148,14 @@ final class SessionManager {
         }
     }
 
-    private func handleFinalTranscript(text: String, speaker: Speaker) {
+    private func handleFinalTranscript(text: String, speaker: Speaker, spokenAt: Date?) {
         noteRecordingActivity()
 
         switch speaker {
         case .other:
             micBleedFilter.recordSystemText(text, isFinal: true)
             discardMicBleed()
-            commitFinalTranscript(text: text, speaker: .other, timestamp: .now)
+            commitFinalTranscript(text: text, speaker: .other, timestamp: .now, spokenAt: spokenAt)
             markSystemTranscriptCaughtUpIfQuiet()
         case .me:
             if micBleedFilter.isBleed(text) {
@@ -1139,9 +1164,9 @@ final class SessionManager {
                 // The transcript this might duplicate hasn't been decoded yet. Wait for it
                 // rather than show a "You" line that would then have to be taken back.
                 discardMicPartial()
-                holdMicFinal(text)
+                holdMicFinal(text, spokenAt: spokenAt)
             } else {
-                commitFinalTranscript(text: text, speaker: .me, timestamp: .now)
+                commitFinalTranscript(text: text, speaker: .me, timestamp: .now, spokenAt: spokenAt)
             }
         }
     }
@@ -1192,8 +1217,8 @@ final class SessionManager {
         removeCaption(for: .me)
     }
 
-    private func holdMicFinal(_ text: String) {
-        let held = HeldMicFinal(text: text, receivedAt: .now)
+    private func holdMicFinal(_ text: String, spokenAt: Date?) {
+        let held = HeldMicFinal(text: text, receivedAt: .now, spokenAt: spokenAt)
         heldMicFinals.append(held)
         Task { [weak self, micHoldDuration] in
             try? await Task.sleep(for: .seconds(micHoldDuration))
@@ -1204,13 +1229,13 @@ final class SessionManager {
     private func releaseExpiredMicFinals() {
         let expired = heldMicFinals.filter { Date().timeIntervalSince($0.receivedAt) >= micHoldDuration }
         heldMicFinals.removeAll { Date().timeIntervalSince($0.receivedAt) >= micHoldDuration }
-        expired.forEach { commitFinalTranscript(text: $0.text, speaker: .me, timestamp: $0.receivedAt) }
+        expired.forEach { commitFinalTranscript(text: $0.text, speaker: .me, timestamp: $0.receivedAt, spokenAt: $0.spokenAt) }
     }
 
     private func releaseHeldMicFinals() {
         let held = heldMicFinals
         heldMicFinals = []
-        held.forEach { commitFinalTranscript(text: $0.text, speaker: .me, timestamp: $0.receivedAt) }
+        held.forEach { commitFinalTranscript(text: $0.text, speaker: .me, timestamp: $0.receivedAt, spokenAt: $0.spokenAt) }
     }
 
     private func showCaption(_ text: String, for sender: ChatMessageSender) {
@@ -1225,7 +1250,7 @@ final class SessionManager {
         liveCaptions.removeAll { $0.speaker == sender }
     }
 
-    private func commitFinalTranscript(text: String, speaker: Speaker, timestamp: Date) {
+    private func commitFinalTranscript(text: String, speaker: Speaker, timestamp: Date, spokenAt: Date? = nil) {
         guard let currentSession, let modelContext else { return }
 
         let sender: ChatMessageSender = speaker == .me ? .me : .other
@@ -1245,6 +1270,7 @@ final class SessionManager {
             isFinal: true,
             session: currentSession
         )
+        segment.spokenAt = spokenAt.map { min($0, timestamp) }
         currentSession.segments.append(segment)
         modelContext.insert(segment)
         try? modelContext.save()

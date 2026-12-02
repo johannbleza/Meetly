@@ -40,6 +40,9 @@ nonisolated struct WhisperSegmenter {
         frameLength = Int(Double(configuration.sampleRate) * configuration.frameDuration)
     }
 
+    /// Audio held for the utterance in progress.
+    var bufferedSampleCount: Int { samples.count }
+
     mutating func append(_ newSamples: [Float]) {
         samples.append(contentsOf: newSamples)
         scanNewFrames()

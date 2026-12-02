@@ -38,7 +38,7 @@ final class AppleSpeechChannel: TranscriptionChannel, @unchecked Sendable {
     private var analyzerFormat: AVAudioFormat?
 
     var onPartialResult: ((String) -> Void)?
-    var onFinalResult: ((String) -> Void)?
+    var onFinalResult: ((String, Date?) -> Void)?
 
     init(locale: Locale) {
         self.locale = locale
@@ -136,10 +136,13 @@ final class AppleSpeechChannel: TranscriptionChannel, @unchecked Sendable {
                     guard !text.isEmpty else { continue }
 
                     let isFinal = result.isFinal
+                    // The result covers this much audio, which ended about now.
+                    let spoken = result.range.duration.seconds
+                    let spokenAt = spoken.isFinite && spoken > 0 ? Date().addingTimeInterval(-spoken) : nil
                     await MainActor.run { [weak self] in
                         guard let self else { return }
                         if isFinal {
-                            self.onFinalResult?(text)
+                            self.onFinalResult?(text, spokenAt)
                         } else {
                             self.onPartialResult?(text)
                         }

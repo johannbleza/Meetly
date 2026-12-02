@@ -47,6 +47,7 @@ struct SessionDetailView: View {
     @State private var transcriptDrafts: [PersistentIdentifier: String] = [:]
     @State private var deletedSegmentIDs: Set<PersistentIdentifier> = []
     @State private var transcriptEditSession = UUID()
+    @State private var audioPlayer = MeetingAudioPlayer()
     @FocusState private var isSearchFocused: Bool
 
     private static let columnWidth = AppTheme.pageMaxWidth
@@ -129,6 +130,15 @@ struct SessionDetailView: View {
             didCopyTranscript = false
             loadTranscriptRows()
         }
+        .task(id: AudioLoadKey(sessionID: session.id, endedAt: session.endedAt, isInUse: isInUse)) {
+            // Reloaded when a continued meeting stops, with its new stretch.
+            guard !isInUse else {
+                audioPlayer.unload()
+                return
+            }
+            await audioPlayer.load(sessionID: session.id, force: true)
+        }
+        .onDisappear { audioPlayer.unload() }
         .task(id: searchText) {
             let query = KeywordHighlighter.normalizedQuery(searchText)
             // Apply immediately when clearing; otherwise wait for a pause in typing.
@@ -401,15 +411,27 @@ struct SessionDetailView: View {
                     )
                 }
             } else {
+                let currentID = currentPlayingRowID(in: rows)
                 ForEach(rows) { row in
-                    TranscriptRowView(row: row)
-                        .equatable()
+                    TranscriptRowView(
+                        row: row,
+                        isCurrent: row.id == currentID,
+                        canPlay: audioPlayer.hasAudio && audioPlayer.canPlay(at: row.startTime),
+                        onPlay: { audioPlayer.play(from: row.startTime) }
+                    )
+                    .equatable()
                 }
             }
         }
     }
 
     private var isMeetingInUse: Bool { isInUse }
+
+    /// The line whose stretch of the recording is playing: the last one that started before now.
+    private func currentPlayingRowID(in rows: [TranscriptRowModel]) -> PersistentIdentifier? {
+        guard audioPlayer.isPlaying || audioPlayer.currentTime > 0, let now = audioPlayer.currentDate else { return nil }
+        return rows.last(where: { $0.startTime <= now.addingTimeInterval(0.15) })?.id
+    }
 
     private func cancelTranscriptEdits() {
         isEditingTranscript = false
@@ -455,6 +477,16 @@ struct SessionDetailView: View {
             .frame(height: 36)
             .allowsHitTesting(false)
 
+            if showsAudioBar {
+                MeetingAudioBar(player: audioPlayer)
+                    .frame(maxWidth: Self.columnWidth)
+                    .padding(.horizontal, 32)
+                    .padding(.bottom, 8)
+                    .frame(maxWidth: .infinity)
+                    .background(AppTheme.bgPrimary)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
             MeetingAskBar(
                 text: $questionText,
                 isDisabled: !(qaController?.canAsk ?? false),
@@ -473,6 +505,11 @@ struct SessionDetailView: View {
             .frame(maxWidth: .infinity)
             .background(AppTheme.bgPrimary)
         }
+    }
+
+    /// On the Transcript tab, or wherever playback was left going.
+    private var showsAudioBar: Bool {
+        audioPlayer.hasAudio && !isInUse && (selectedTab == .transcript || audioPlayer.isPlaying)
     }
 
     private func ask(_ question: String) {
@@ -643,8 +680,9 @@ struct SessionDetailView: View {
             .map { segment in
                 TranscriptRowModel(
                     id: segment.persistentModelID,
-                    elapsedText: MeetingMarkdownExporter.elapsedTimestamp(segment.timestamp, since: session.startedAt),
-                    clockText: segment.timestamp.formatted(date: .omitted, time: .standard),
+                    startTime: segment.startTime,
+                    elapsedText: MeetingMarkdownExporter.elapsedTimestamp(segment.startTime, since: session.startedAt),
+                    clockText: segment.startTime.formatted(date: .omitted, time: .standard),
                     speaker: segment.speaker,
                     text: segment.text,
                     highlightQuery: ""
@@ -941,6 +979,7 @@ private struct SessionActionItemsSection: View {
 
 private struct TranscriptRowModel: Identifiable, Equatable {
     let id: PersistentIdentifier
+    let startTime: Date
     let elapsedText: String
     let clockText: String
     let speaker: Speaker
@@ -950,6 +989,7 @@ private struct TranscriptRowModel: Identifiable, Equatable {
     func highlighted(with query: String) -> TranscriptRowModel {
         TranscriptRowModel(
             id: id,
+            startTime: startTime,
             elapsedText: elapsedText,
             clockText: clockText,
             speaker: speaker,
@@ -957,6 +997,12 @@ private struct TranscriptRowModel: Identifiable, Equatable {
             highlightQuery: query
         )
     }
+}
+
+private struct AudioLoadKey: Hashable {
+    let sessionID: UUID
+    let endedAt: Date?
+    let isInUse: Bool
 }
 
 /// A transcript row in the editor, keyed apart from the plain rows and from earlier edits.
@@ -968,6 +1014,13 @@ private struct EditRow: Identifiable {
 
 private struct TranscriptRowView: View, Equatable {
     let row: TranscriptRowModel
+    /// The line playing now.
+    var isCurrent = false
+    /// Its audio was saved, so its time plays it.
+    var canPlay = false
+    var onPlay: (() -> Void)?
+
+    @State private var isHovered = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -975,11 +1028,31 @@ private struct TranscriptRowView: View, Equatable {
                 Text(row.speaker.label)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(AppTheme.textPrimary)
-                Text(row.elapsedText)
-                    .font(.system(size: 12))
-                    .monospacedDigit()
-                    .foregroundStyle(AppTheme.textSecondary)
-                    .help(row.clockText)
+                if canPlay, let onPlay {
+                    Button(action: onPlay) {
+                        HStack(spacing: 3) {
+                            Image(systemName: isCurrent ? "speaker.wave.2.fill" : "play.fill")
+                                .font(.system(size: 8))
+                                .opacity(isHovered || isCurrent ? 1 : 0)
+                            Text(row.elapsedText)
+                                .font(.system(size: 12))
+                                .monospacedDigit()
+                        }
+                        .foregroundStyle(isCurrent ? AppTheme.accent : AppTheme.textSecondary)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .clickableCursor()
+                    .onHover { isHovered = $0 }
+                    .help("Play from \(row.elapsedText) (\(row.clockText))")
+                    .accessibilityLabel("Play from \(row.elapsedText)")
+                } else {
+                    Text(row.elapsedText)
+                        .font(.system(size: 12))
+                        .monospacedDigit()
+                        .foregroundStyle(AppTheme.textSecondary)
+                        .help(row.clockText)
+                }
             }
             HighlightedText(text: row.text, query: row.highlightQuery, font: .system(size: 15))
                 .lineSpacing(3)
@@ -987,6 +1060,16 @@ private struct TranscriptRowView: View, Equatable {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 9)
+        .padding(.horizontal, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(isCurrent ? AppTheme.bgInput : Color.clear)
+        )
+        .padding(.horizontal, -10)
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.row == rhs.row && lhs.isCurrent == rhs.isCurrent && lhs.canPlay == rhs.canPlay
     }
 }
 

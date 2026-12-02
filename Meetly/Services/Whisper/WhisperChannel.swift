@@ -22,7 +22,7 @@ nonisolated final class WhisperChannel: TranscriptionChannel, @unchecked Sendabl
     private var worker: Task<Void, Never>?
 
     var onPartialResult: ((String) -> Void)?
-    var onFinalResult: ((String) -> Void)?
+    var onFinalResult: ((String, Date?) -> Void)?
 
     init(runtime: WhisperRuntime) {
         self.runtime = runtime
@@ -56,12 +56,22 @@ nonisolated final class WhisperChannel: TranscriptionChannel, @unchecked Sendabl
         var stabilizer = PartialTextStabilizer()
 
         while true {
-            let (work, stopping) = lock.withLock {
-                if isStopping {
-                    return (segmenter.flush().map(WhisperSegmenter.Work.final), true)
+            let (work, stopping, spokenAt) = lock.withLock {
+                let stopping = isStopping
+                let work: WhisperSegmenter.Work?
+                if stopping {
+                    work = segmenter.flush().map(WhisperSegmenter.Work.final)
+                } else {
+                    let stalled = Date().timeIntervalSince(lastFeedAt) > Self.inputStallSeconds
+                    work = segmenter.nextWork(inputStalled: stalled)
                 }
-                let stalled = Date().timeIntervalSince(lastFeedAt) > Self.inputStallSeconds
-                return (segmenter.nextWork(inputStalled: stalled), false)
+                // The utterance and whatever was kept after it end at the last buffer fed.
+                var spokenAt: Date?
+                if case .final(let samples) = work {
+                    let held = Double(samples.count + segmenter.bufferedSampleCount) / Self.targetFormat.sampleRate
+                    spokenAt = lastFeedAt.addingTimeInterval(-held)
+                }
+                return (work, stopping, spokenAt)
             }
 
             switch work {
@@ -78,7 +88,7 @@ nonisolated final class WhisperChannel: TranscriptionChannel, @unchecked Sendabl
                 lastPartial = nil
                 stabilizer.reset()
                 if let text {
-                    await deliver(text, isFinal: true)
+                    await deliver(text, isFinal: true, spokenAt: spokenAt)
                 }
             case nil:
                 if stopping { return }
@@ -96,10 +106,10 @@ nonisolated final class WhisperChannel: TranscriptionChannel, @unchecked Sendabl
         }
     }
 
-    private func deliver(_ text: String, isFinal: Bool) async {
+    private func deliver(_ text: String, isFinal: Bool, spokenAt: Date? = nil) async {
         await MainActor.run {
             if isFinal {
-                onFinalResult?(text)
+                onFinalResult?(text, spokenAt)
             } else {
                 onPartialResult?(text)
             }

@@ -133,6 +133,13 @@ enum AppSettings {
         set { defaults.set(newValue, forKey: "autoStopWhenCallEnds") }
     }
 
+    /// Keep each meeting's audio on this Mac, for playing it back from the transcript.
+    /// On by default; it never leaves the Mac.
+    static var saveMeetingAudio: Bool {
+        get { defaults.object(forKey: "saveMeetingAudio") == nil ? true : defaults.bool(forKey: "saveMeetingAudio") }
+        set { defaults.set(newValue, forKey: "saveMeetingAudio") }
+    }
+
     /// Minutes without speech before a recording stops itself. Zero turns this off.
     static var idleRecordingStopMinutes: Int {
         get {
