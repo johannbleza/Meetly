@@ -87,8 +87,8 @@ enum AppleNotesExporter {
                     "<li>\($0.isCompleted ? "☑" : "☐") \(esc($0.textWithAssignment))</li>"
                 }.joined() + "</ul>")
             }
-            if !summary.keyPoints.isEmpty {
-                parts.append("<h2>Key Points</h2><ul>" + summary.keyPoints.map { "<li>\(esc($0))</li>" }.joined() + "</ul>")
+            for (title, lines) in [("Key Points", summary.keyPoints), ("Decisions", summary.decisionList), ("Open Questions", summary.openQuestionList)] where !lines.isEmpty {
+                parts.append("<h2>\(title)</h2><ul>" + lines.map { "<li>\(esc($0))</li>" }.joined() + "</ul>")
             }
         }
         return "<div>" + parts.joined() + "</div>"

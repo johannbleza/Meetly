@@ -1405,7 +1405,7 @@ final class SessionManager {
         let transcript = MeetingContextBuilder.summaryInput(for: session)
 
         do {
-            let output = try await aiService.generateSummary(from: transcript)
+            let output = try await aiService.generateSummary(from: transcript, style: .forSession(session))
             guard !Task.isCancelled else { return }
             // A continued meeting already has one; its action items go with it via cascade.
             if let existing = session.summary {
@@ -1417,6 +1417,7 @@ final class SessionManager {
                 keyPoints: output.keyPoints,
                 session: session
             )
+            summary.apply(output)
             summary.actionItems = output.actionItems.enumerated().map { index, output in
                 let item = ActionItem(text: output.task, sortOrder: index, summary: summary)
                 item.apply(output)

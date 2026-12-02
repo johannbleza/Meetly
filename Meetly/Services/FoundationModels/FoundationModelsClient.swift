@@ -83,10 +83,10 @@ struct FoundationModelsClient {
         return response.content.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    func generateSummary(from transcript: String) async throws -> SummaryOutput {
+    func generateSummary(from transcript: String, style: SummaryStyle) async throws -> SummaryOutput {
         try ensureAvailable()
         let trimmed = TranscriptTrimmer.trimToCharacterLimit(transcript)
-        return try await generateSummary(from: trimmed, allowRetry: true)
+        return try await generateSummary(from: trimmed, style: style, allowRetry: true)
     }
 
     func generateActionItems(from context: String) async throws -> [ActionItemOutput] {
@@ -109,10 +109,12 @@ struct FoundationModelsClient {
         return output.actionItems
     }
 
-    private func generateSummary(from transcript: String, allowRetry: Bool) async throws -> SummaryOutput {
+    private func generateSummary(from transcript: String, style: SummaryStyle, allowRetry: Bool) async throws -> SummaryOutput {
         let prompt = """
         Summarize this meeting transcript. Return JSON with keys:
-        title, summary, keyPoints (array of strings), actionItems (array of strings).
+        \(SummaryStyle.outputKeys(actionItems: "actionItems (array of strings)")).
+
+        \(style.promptSection)
 
         Transcript:
         \(transcript)
@@ -132,7 +134,7 @@ struct FoundationModelsClient {
             guard half != transcript, !half.isEmpty else {
                 throw AIError.contextExceeded
             }
-            return try await generateSummary(from: half, allowRetry: false)
+            return try await generateSummary(from: half, style: style, allowRetry: false)
         } catch {
             return Self.fallbackSummary(from: transcript)
         }

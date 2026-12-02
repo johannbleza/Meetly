@@ -1,3 +1,4 @@
+import AppKit
 import SwiftData
 import SwiftUI
 import Translation
@@ -258,6 +259,7 @@ struct SessionDetailView: View {
             onIdentifySpeakers: canRetranscribe && SpeakerModelStore.shared.isInstalled
                 && session.segments.contains(where: { $0.speaker == .other })
                 ? { TranscriptionJobs.shared.identifySpeakers(session) } : nil,
+            onSetTemplate: isMeetingInUse ? nil : { template in setSummaryTemplate(template) },
             onSetLanguage: { language in
                 let app = AppSettings.transcriptionLanguage
                 session.transcriptionLanguage = language == app ? nil : language
@@ -392,6 +394,9 @@ struct SessionDetailView: View {
                 }
             }
         }
+
+        SymbolListSection(title: "Decisions", systemImage: "checkmark.seal", lines: matching(session.summary?.decisionList ?? []), query: keywordQuery)
+        SymbolListSection(title: "Open Questions", systemImage: "questionmark.circle", lines: matching(session.summary?.openQuestionList ?? []), query: keywordQuery)
 
         if !isSearching, let summary = session.summary {
             SummaryFooter(
@@ -659,6 +664,11 @@ struct SessionDetailView: View {
         transcriptMatchCount = count
     }
 
+    private func matching(_ lines: [String]) -> [String] {
+        guard isSearching else { return lines }
+        return lines.filter { KeywordHighlighter.matches($0, query: keywordQuery) }
+    }
+
     private var matchingKeyPoints: [String] {
         let points = session.summary?.keyPoints ?? []
         guard isSearching else { return points }
@@ -677,7 +687,7 @@ struct SessionDetailView: View {
         case .summary:
             guard let summary = session.summary else { return 0 }
             var count = KeywordHighlighter.occurrenceCount(in: summary.summaryText, query: keywordQuery)
-            for point in summary.keyPoints {
+            for point in summary.keyPoints + summary.decisionList + summary.openQuestionList {
                 count += KeywordHighlighter.occurrenceCount(in: point, query: keywordQuery)
             }
             for item in summary.actionItems {
@@ -758,6 +768,22 @@ struct SessionDetailView: View {
         return names
     }
 
+    /// A new template rewrites the summary in it, after asking if the summary was edited by hand.
+    private func setSummaryTemplate(_ template: SummaryTemplate) {
+        session.summaryTemplate = template == AppSettings.summaryTemplate ? nil : template.rawValue
+        try? modelContext.save()
+        guard session.summary != nil || !session.segments.isEmpty else { return }
+        if session.summary?.editedAt != nil {
+            let alert = NSAlert()
+            alert.messageText = "Rewrite the summary as \(template.label)?"
+            alert.informativeText = "This replaces the summary, including your edits."
+            alert.addButton(withTitle: "Rewrite")
+            alert.addButton(withTitle: "Not Now")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        summaryController?.start()
+    }
+
     private func beginRenamingSpeaker(_ key: String) {
         speakerNameDraft = session.speakerNames[key] ?? ""
         renamingSpeakerKey = key
@@ -795,6 +821,7 @@ private struct MeetingShareButton: View {
     /// Nil when there's no saved audio, or it's recording or already transcribing.
     var onRetranscribe: (() -> Void)?
     var onIdentifySpeakers: (() -> Void)?
+    var onSetTemplate: ((SummaryTemplate) -> Void)?
     var onSetLanguage: ((String) -> Void)?
     var onExport: (() -> Void)?
     var onArchive: (() -> Void)?
@@ -851,6 +878,17 @@ private struct MeetingShareButton: View {
                         }
                     }
                 }
+                Menu("Summary Template") {
+                    let current = SummaryTemplate.resolved(session.summaryTemplate)
+                    ForEach(SummaryTemplate.allCases) { template in
+                        Button {
+                            onSetTemplate?(template)
+                        } label: {
+                            if template == current { Label(template.label, systemImage: "checkmark") } else { Text(template.label) }
+                        }
+                    }
+                }
+                .disabled(onSetTemplate == nil)
                 Divider()
                 Button("Copy Summary") {
                     MeetingMarkdownExporter.copyToPasteboard(MeetingMarkdownExporter.summaryMarkdown(for: session))
@@ -1250,6 +1288,32 @@ private struct TranscriptRowView: View, Equatable {
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.row == rhs.row && lhs.isCurrent == rhs.isCurrent && lhs.canPlay == rhs.canPlay
+    }
+}
+
+/// Decisions and Open Questions: a heading and one line per item with a symbol. Hidden when empty.
+private struct SymbolListSection: View {
+    let title: String
+    let systemImage: String
+    let lines: [String]
+    var query: String = ""
+
+    var body: some View {
+        if !lines.isEmpty {
+            SummarySectionHeading(title: title)
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                    HStack(alignment: .firstTextBaseline, spacing: 9) {
+                        Image(systemName: systemImage)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(AppTheme.textSecondary)
+                        HighlightedText(text: line, query: query, font: .system(size: 15))
+                            .lineSpacing(3)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
     }
 }
 

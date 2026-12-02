@@ -62,6 +62,8 @@ struct SettingsView: View {
     @State private var whisperModel = AppSettings.whisperModel
     @State private var transcriptionLanguage = AppSettings.transcriptionLanguage
     @State private var myName = AppSettings.myName
+    @State private var summaryTemplate = AppSettings.summaryTemplate
+    @State private var summaryInstructions = AppSettings.summaryInstructions
     @State private var notifySummaryReady = AppSettings.notifySummaryReady
     @State private var notifyDetectedCalls = AppSettings.notifyDetectedCalls
     @State private var useCalendar = AppSettings.useCalendar
@@ -111,6 +113,8 @@ struct SettingsView: View {
         .onChange(of: whisperModel) { _, newValue in AppSettings.whisperModel = newValue }
         .onChange(of: transcriptionLanguage) { _, newValue in AppSettings.transcriptionLanguage = newValue }
         .onChange(of: myName) { _, newValue in AppSettings.myName = newValue }
+        .onChange(of: summaryTemplate) { _, newValue in AppSettings.summaryTemplate = newValue }
+        .onChange(of: summaryInstructions) { _, newValue in AppSettings.summaryInstructions = newValue }
         .onChange(of: notifySummaryReady) { _, newValue in AppSettings.notifySummaryReady = newValue }
         .onChange(of: notifyDetectedCalls) { _, newValue in AppSettings.notifyDetectedCalls = newValue }
         .onChange(of: identifySpeakers) { _, newValue in AppSettings.identifySpeakers = newValue }
@@ -479,6 +483,8 @@ struct SettingsView: View {
                 }
             }
         }
+
+        summariesSection
     }
 
     private func testConnectionRow(isEnabled: Bool) -> some View {
@@ -544,6 +550,34 @@ struct SettingsView: View {
                 : "Apple Speech can't detect the language, so it uses this Mac's language. Choose Whisper to detect it."
         }
         return "The language people speak in your meetings. A meeting can use another one: choose it from the meeting's menu."
+    }
+
+    private var summariesSection: some View {
+        SettingsSection("Summaries", footer: "A meeting can use another template: choose it from the meeting's menu ▸ Summary Template.") {
+            SettingsRow(title: "Template", subtitle: summaryTemplate.guidance) {
+                settingsMenu("Template", selection: $summaryTemplate) {
+                    ForEach(SummaryTemplate.allCases) { template in
+                        Text(template.label).tag(template)
+                    }
+                }
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Your instructions")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(AppTheme.textPrimary)
+                Text("Added to every summary, for example \"Write in British English\" or \"Name who owns each decision\".")
+                    .font(.system(size: 12))
+                    .foregroundStyle(AppTheme.textSecondary)
+                TextEditor(text: $summaryInstructions)
+                    .font(.system(size: 13))
+                    .scrollContentBackground(.hidden)
+                    .padding(6)
+                    .frame(height: 70)
+                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(AppTheme.bgInput))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+        }
     }
 
     // MARK: Meetings

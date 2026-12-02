@@ -108,9 +108,28 @@ extension MeetingSession {
 extension MeetingSummary {
     /// Saves the summary editor's drafts in one go: the text, the key points, and the action
     /// items in their new order (existing items keep their done state; blank lines are dropped).
-    func applyEdits(summaryText newText: String, keyPoints newPoints: [String], actionItems lines: [(item: ActionItem?, text: String)]) {
+    func applyEdits(
+        summaryText newText: String,
+        keyPoints newPoints: [String],
+        decisions newDecisions: [String]? = nil,
+        openQuestions newQuestions: [String]? = nil,
+        actionItems lines: [(item: ActionItem?, text: String)]
+    ) {
         guard let modelContext else { return }
         var changed = false
+
+        func cleaned(_ lines: [String]) -> [String]? {
+            let kept = lines.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            return kept.isEmpty ? nil : kept
+        }
+        if let newDecisions, cleaned(newDecisions) != decisions {
+            decisions = cleaned(newDecisions)
+            changed = true
+        }
+        if let newQuestions, cleaned(newQuestions) != openQuestions {
+            openQuestions = cleaned(newQuestions)
+            changed = true
+        }
 
         let trimmedText = newText.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmedText != summaryText {

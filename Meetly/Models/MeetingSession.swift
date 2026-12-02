@@ -24,6 +24,8 @@ final class MeetingSession {
     var calendarEventTitle: String?
     /// Who else was invited, from the calendar event: JSON `[String]` (`attendees`).
     var attendeesJSON: String?
+    /// The summary template for this meeting (`SummaryTemplate`), when not the app's default.
+    var summaryTemplate: String?
     var isArchived: Bool?
     var archivedAt: Date?
     /// Set while the meeting is pinned to the top of the meetings list.

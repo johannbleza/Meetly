@@ -159,6 +159,18 @@ enum AppSettings {
         set { defaults.set(newValue, forKey: "notifyDetectedCalls") }
     }
 
+    /// The template summaries use unless a meeting picks another.
+    static var summaryTemplate: SummaryTemplate {
+        get { defaults.string(forKey: "summaryTemplate").flatMap(SummaryTemplate.init(rawValue:)) ?? .general }
+        set { defaults.set(newValue.rawValue, forKey: "summaryTemplate") }
+    }
+
+    /// The user's own instructions for every summary, e.g. "Write in British English".
+    static var summaryInstructions: String {
+        get { defaults.string(forKey: "summaryInstructions") ?? "" }
+        set { defaults.set(newValue, forKey: "summaryInstructions") }
+    }
+
     /// The user's name, shown for their own lines instead of "You". Empty means "You".
     static var myName: String {
         get { defaults.string(forKey: "myName") ?? "" }

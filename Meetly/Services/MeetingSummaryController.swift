@@ -69,7 +69,7 @@ final class MeetingSummaryController {
         }
 
         do {
-            let output = try await aiService.generateSummary(from: transcript)
+            let output = try await aiService.generateSummary(from: transcript, style: .forSession(session))
             guard !Task.isCancelled else { return }
             apply(output)
             try modelContext.save()
@@ -86,8 +86,7 @@ final class MeetingSummaryController {
                 modelContext.delete(item)
             }
             existing.actionItems.removeAll()
-            existing.summaryText = output.summary
-            existing.keyPoints = output.keyPoints
+            existing.apply(output)
             existing.generatedAt = .now
             existing.editedAt = nil
             summary = existing
@@ -100,6 +99,7 @@ final class MeetingSummaryController {
             session.summary = summary
             modelContext.insert(summary)
         }
+        summary.apply(output)
 
         summary.actionItems = output.actionItems.enumerated().compactMap { index, output in
             let trimmed = output.task.trimmingCharacters(in: .whitespacesAndNewlines)

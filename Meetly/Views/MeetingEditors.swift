@@ -20,6 +20,8 @@ struct SummaryEditor: View {
     @State private var summaryText = ""
     @State private var actionItems: [DraftLine] = []
     @State private var keyPoints: [DraftLine] = []
+    @State private var decisions: [DraftLine] = []
+    @State private var openQuestions: [DraftLine] = []
     @State private var dragging: UUID?
     @FocusState private var focus: Field?
 
@@ -63,6 +65,30 @@ struct SummaryEditor: View {
                 focusID: { .line($0) }
             )
 
+            EditorHeading(title: "Decisions")
+            DraftLineList(
+                lines: $decisions,
+                dragging: $dragging,
+                focus: $focus,
+                placeholder: "Decision",
+                bullet: Image(systemName: "checkmark.seal"),
+                bulletSize: 12,
+                addTitle: "Add decision",
+                focusID: { .line($0) }
+            )
+
+            EditorHeading(title: "Open Questions")
+            DraftLineList(
+                lines: $openQuestions,
+                dragging: $dragging,
+                focus: $focus,
+                placeholder: "Open question",
+                bullet: Image(systemName: "questionmark.circle"),
+                bulletSize: 12,
+                addTitle: "Add open question",
+                focusID: { .line($0) }
+            )
+
             HStack(spacing: 8) {
                 DetailPillButton(title: "Cancel", isSubtle: true, action: onFinish)
                     .keyboardShortcut(.cancelAction)
@@ -84,6 +110,8 @@ struct SummaryEditor: View {
         summaryText = summary.summaryText
         actionItems = summary.sortedActionItems.map { DraftLine(text: $0.text, item: $0) }
         keyPoints = summary.keyPoints.map { DraftLine(text: $0) }
+        decisions = summary.decisionList.map { DraftLine(text: $0) }
+        openQuestions = summary.openQuestionList.map { DraftLine(text: $0) }
         if startsWithNewActionItem {
             let line = DraftLine(text: "")
             actionItems.append(line)
@@ -97,6 +125,8 @@ struct SummaryEditor: View {
         summary.applyEdits(
             summaryText: summaryText,
             keyPoints: keyPoints.map(\.text),
+            decisions: decisions.map(\.text),
+            openQuestions: openQuestions.map(\.text),
             actionItems: actionItems.map { (item: $0.item, text: $0.text) }
         )
         onFinish()

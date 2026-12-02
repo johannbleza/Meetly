@@ -148,10 +148,10 @@ enum MeetingDocumentExporter {
                     add("\(item.isCompleted ? "☑" : "☐")\t\(item.textWithAssignment)", font: body, style: paragraph(after: 3, indent: 18))
                 }
             }
-            if !summary.keyPoints.isEmpty {
-                heading("Key Points")
-                for point in summary.keyPoints {
-                    add("•\t\(point)", font: body, style: paragraph(after: 3, indent: 18))
+            for (title, lines) in [("Key Points", summary.keyPoints), ("Decisions", summary.decisionList), ("Open Questions", summary.openQuestionList)] where !lines.isEmpty {
+                heading(title)
+                for line in lines {
+                    add("•\t\(line)", font: body, style: paragraph(after: 3, indent: 18))
                 }
             }
         }

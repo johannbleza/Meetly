@@ -88,6 +88,14 @@ enum MeetingMarkdownExporter {
             lines += ["", "## Key Points", ""]
             lines += summary.keyPoints.map { "- \($0)" }
         }
+        if !summary.decisionList.isEmpty {
+            lines += ["", "## Decisions", ""]
+            lines += summary.decisionList.map { "- \($0)" }
+        }
+        if !summary.openQuestionList.isEmpty {
+            lines += ["", "## Open Questions", ""]
+            lines += summary.openQuestionList.map { "- \($0)" }
+        }
 
         return lines.joined(separator: "\n")
     }

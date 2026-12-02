@@ -75,11 +75,13 @@ struct CLIAgentClient {
         }
     }
 
-    func generateSummary(from transcript: String) async throws -> SummaryOutput {
+    func generateSummary(from transcript: String, style: SummaryStyle) async throws -> SummaryOutput {
         let response = try await agent.respond(to: CLIAgent.Request(
             prompt: """
             Summarize this meeting transcript. Return only a JSON object with keys:
-            title, summary, keyPoints (array of strings), \(ActionItemOutput.promptSpec).
+            \(SummaryStyle.outputKeys(actionItems: ActionItemOutput.promptSpec)).
+
+            \(style.promptSection)
 
             Transcript:
             \(transcript)

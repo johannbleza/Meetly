@@ -14,6 +14,12 @@ enum MeetingContextBuilder {
             if !summary.keyPoints.isEmpty {
                 summaryBlock += "\n\nKey points:\n" + summary.keyPoints.map { "- \($0)" }.joined(separator: "\n")
             }
+            if !summary.decisionList.isEmpty {
+                summaryBlock += "\n\nDecisions:\n" + summary.decisionList.map { "- \($0)" }.joined(separator: "\n")
+            }
+            if !summary.openQuestionList.isEmpty {
+                summaryBlock += "\n\nOpen questions:\n" + summary.openQuestionList.map { "- \($0)" }.joined(separator: "\n")
+            }
             if !summary.sortedActionItems.isEmpty {
                 summaryBlock += "\n\nAction items:\n" + summary.sortedActionItems.map { item in
                     let marker = item.isCompleted ? "[done]" : "[pending]"

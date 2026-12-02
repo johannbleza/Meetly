@@ -131,13 +131,13 @@ final class AIService {
         }
     }
 
-    func generateSummary(from transcript: String) async throws -> SummaryOutput {
+    func generateSummary(from transcript: String, style: SummaryStyle) async throws -> SummaryOutput {
         try await withFallback(try availableBackends()) { backend in
             switch backend {
             case .agent(let agent):
-                try await CLIAgentClient(agent: agent).generateSummary(from: transcript)
+                try await CLIAgentClient(agent: agent).generateSummary(from: transcript, style: style)
             case .appleIntelligence:
-                try await foundationClient.generateSummary(from: transcript)
+                try await foundationClient.generateSummary(from: transcript, style: style)
             }
         }
     }
