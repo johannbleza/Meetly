@@ -65,6 +65,7 @@ struct SettingsView: View {
     @State private var summaryTemplate = AppSettings.summaryTemplate
     @State private var summaryInstructions = AppSettings.summaryInstructions
     @State private var notifySummaryReady = AppSettings.notifySummaryReady
+    @State private var indexInSpotlight = AppSettings.indexInSpotlight
     @State private var notifyDetectedCalls = AppSettings.notifyDetectedCalls
     @State private var useCalendar = AppSettings.useCalendar
     @State private var identifySpeakers = AppSettings.identifySpeakers
@@ -116,6 +117,10 @@ struct SettingsView: View {
         .onChange(of: summaryTemplate) { _, newValue in AppSettings.summaryTemplate = newValue }
         .onChange(of: summaryInstructions) { _, newValue in AppSettings.summaryInstructions = newValue }
         .onChange(of: notifySummaryReady) { _, newValue in AppSettings.notifySummaryReady = newValue }
+        .onChange(of: indexInSpotlight) { _, newValue in
+            AppSettings.indexInSpotlight = newValue
+            MeetingSpotlightIndex.shared.settingChanged()
+        }
         .onChange(of: notifyDetectedCalls) { _, newValue in AppSettings.notifyDetectedCalls = newValue }
         .onChange(of: identifySpeakers) { _, newValue in AppSettings.identifySpeakers = newValue }
         .onChange(of: aiProvider) { _, newValue in
@@ -224,6 +229,12 @@ struct SettingsView: View {
             }
             SettingsRow(title: "Call detected", subtitle: "When a call starts while the overlay is hidden, with a Record button.") {
                 settingsSwitch("Call detected", isOn: $notifyDetectedCalls)
+            }
+        }
+
+        SettingsSection("Spotlight and Shortcuts", footer: "Spotlight's index stays on this Mac. In Shortcuts, Meets can start and stop a recording and answer a question about your last meeting.") {
+            SettingsRow(title: "Show meetings in Spotlight", subtitle: "Titles, summaries, tags and transcripts, searchable from Spotlight. Click a result to open the meeting.") {
+                settingsSwitch("Show meetings in Spotlight", isOn: $indexInSpotlight)
             }
         }
 

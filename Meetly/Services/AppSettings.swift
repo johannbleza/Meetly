@@ -153,6 +153,12 @@ enum AppSettings {
         set { defaults.set(newValue, forKey: "notifySummaryReady") }
     }
 
+    /// Keep meetings in Spotlight's on-device index. On by default.
+    static var indexInSpotlight: Bool {
+        get { defaults.object(forKey: "indexInSpotlight") == nil ? true : defaults.bool(forKey: "indexInSpotlight") }
+        set { defaults.set(newValue, forKey: "indexInSpotlight") }
+    }
+
     /// Notify about a detected call when the overlay was hidden. On by default.
     static var notifyDetectedCalls: Bool {
         get { defaults.object(forKey: "notifyDetectedCalls") == nil ? true : defaults.bool(forKey: "notifyDetectedCalls") }

@@ -1,3 +1,4 @@
+import CoreSpotlight
 import SwiftData
 import SwiftUI
 
@@ -186,6 +187,34 @@ struct HomeShellView: View {
                     if let error = library.errorMessage { throw E2EError(error) }
                     let titles = library.sourceIDs.compactMap { id in sessions.first { $0.id == id }?.displayTitle }
                     return "\(library.answer) || sources: \(titles.joined(separator: " / "))"
+                }
+                // askLast:<question>: the Ask About Last Meeting shortcut's answer.
+                E2EDriver.shared.register("askLast") { [modelContext] argument in
+                    try await AskLastMeetingIntent.answer(argument, in: modelContext)
+                }
+                // intent:<start|stop>: runs the Start or Stop Recording shortcut's code.
+                E2EDriver.shared.register("intent") { [sessionManager] argument in
+                    switch argument {
+                    case "start": await sessionManager.startMeeting()
+                    case "stop": await sessionManager.stopMeeting()
+                    default: throw E2EError("unknown intent \(argument)")
+                    }
+                    return "\(sessionManager.state)"
+                }
+                // spotlightItem:<meeting id>: what Spotlight would get for a meeting.
+                E2EDriver.shared.register("spotlightItem") { [modelContext] argument in
+                    guard let id = UUID(uuidString: argument),
+                          let session = try modelContext.fetch(FetchDescriptor<MeetingSession>(predicate: #Predicate { $0.id == id })).first
+                    else { throw E2EError("no meeting \(argument)") }
+                    let attributes = MeetingSpotlightIndex.item(for: session).attributeSet
+                    return "title=\(attributes.title ?? "") keywords=\(attributes.keywords ?? []) participants=\(attributes.participants ?? []) desc=\(attributes.contentDescription?.prefix(60) ?? "") text=\(attributes.textContent?.count ?? 0) chars"
+                }
+                // spotlightOpen:<meeting id>: the activity Spotlight sends when a result is clicked.
+                E2EDriver.shared.register("spotlightOpen") { argument in
+                    let activity = NSUserActivity(activityType: CSSearchableItemActionType)
+                    activity.userInfo = [CSSearchableItemActivityIdentifier: argument]
+                    let handled = NSApp.delegate?.application?(NSApp, continue: activity, restorationHandler: { _ in }) ?? false
+                    return handled ? "handled" : "not handled"
                 }
                 // homePage: back to the meetings list.
                 E2EDriver.shared.register("homePage") { _ in

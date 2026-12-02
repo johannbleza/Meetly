@@ -3,7 +3,9 @@
 //  Meetly
 //
 
+import AppIntents
 import AppKit
+import CoreSpotlight
 import SwiftData
 import SwiftUI
 
@@ -16,8 +18,14 @@ struct MeetlyApp: App {
 
     init() {
         LegacyContainerMigration.runIfNeeded()
-        _sessionManager = State(initialValue: SessionManager())
-        sharedModelContainer = Self.makeModelContainer()
+        let sessionManager = SessionManager()
+        let container = Self.makeModelContainer()
+        _sessionManager = State(initialValue: sessionManager)
+        sharedModelContainer = container
+        // For App Intents (Shortcuts, Siri), which run inside this process.
+        AppDependencyManager.shared.add(dependency: sessionManager)
+        AppDependencyManager.shared.add(dependency: container)
+        AppDelegate.sessionManager = sessionManager
     }
 
     private static func makeModelContainer() -> ModelContainer {
@@ -91,6 +99,9 @@ struct MeetlyApp: App {
                 .task {
                     OverlayPanelController.shared.configure(sessionManager: sessionManager)
                     sessionManager.configure(modelContext: sharedModelContainer.mainContext)
+                    MeetingSpotlightIndex.shared.configure(context: sharedModelContainer.mainContext) { [sessionManager] in
+                        sessionManager.state != .idle
+                    }
                 }
         }
         .menuBarExtraStyle(.menu)
@@ -98,6 +109,17 @@ struct MeetlyApp: App {
 }
 
 private final class AppDelegate: NSObject, NSApplicationDelegate {
+    static weak var sessionManager: SessionManager?
+
+    /// A meeting clicked in Spotlight.
+    func application(_ application: NSApplication, continue userActivity: NSUserActivity, restorationHandler: @escaping ([any NSUserActivityRestoring]) -> Void) -> Bool {
+        guard userActivity.activityType == CSSearchableItemActionType,
+              let identifier = userActivity.userInfo?[CSSearchableItemActivityIdentifier] as? String,
+              let id = UUID(uuidString: identifier) else { return false }
+        Self.sessionManager?.openMeeting(id)
+        return true
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Opened at login: start in the menu bar, with the main window hidden until it's asked for.
         if Self.wasLaunchedAtLogin {
