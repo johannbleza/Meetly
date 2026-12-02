@@ -74,7 +74,11 @@ final class SessionManager {
         openMeetingRequest = id
     }
     /// A call waiting for the user to choose whether to record it.
-    private(set) var detectedMeetingPrompt: DetectedMeeting?
+    private(set) var detectedMeetingPrompt: DetectedMeeting? {
+        didSet {
+            if detectedMeetingPrompt == nil, oldValue != nil { MeetingNotifications.shared.withdrawCall() }
+        }
+    }
     /// When the recording will stop on its own because the call ended.
     private(set) var autoStopDeadline: Date?
     /// When the recording will stop on its own because nothing has been heard for a while.
@@ -197,6 +201,7 @@ final class SessionManager {
             }
         }
         CalendarService.shared.start()
+        MeetingNotifications.shared.configure(sessionManager: self)
         meetingDetector.onUpdate = { [weak self] in
             self?.reconcileDetection()
         }
@@ -795,6 +800,11 @@ final class SessionManager {
 
     private func showDetectedMeetingPrompt(_ meeting: DetectedMeeting) {
         if detectedMeetingPrompt != meeting {
+            // The overlay opens for it, but it's easily missed on another Space or behind a
+            // full-screen call: say so in a notification too, once per call.
+            if overlayPresentation == .hidden, detectedMeetingPrompt?.source != meeting.source {
+                MeetingNotifications.shared.callDetected(meeting)
+            }
             detectedMeetingPrompt = meeting
         }
         if overlayPresentation == .hidden {
@@ -1418,6 +1428,7 @@ final class SessionManager {
             session.summary = summary
             modelContext.insert(summary)
             try modelContext.save()
+            MeetingNotifications.shared.summaryReady(for: session)
         } catch {
             // Stopped on purpose: not an error.
             guard !Task.isCancelled, !(error is CancellationError) else { return }

@@ -147,6 +147,18 @@ enum AppSettings {
         set { defaults.set(newValue, forKey: "useCalendar") }
     }
 
+    /// Notify when a meeting's summary is ready while Meets is in the background. On by default.
+    static var notifySummaryReady: Bool {
+        get { defaults.object(forKey: "notifySummaryReady") == nil ? true : defaults.bool(forKey: "notifySummaryReady") }
+        set { defaults.set(newValue, forKey: "notifySummaryReady") }
+    }
+
+    /// Notify about a detected call when the overlay was hidden. On by default.
+    static var notifyDetectedCalls: Bool {
+        get { defaults.object(forKey: "notifyDetectedCalls") == nil ? true : defaults.bool(forKey: "notifyDetectedCalls") }
+        set { defaults.set(newValue, forKey: "notifyDetectedCalls") }
+    }
+
     /// The user's name, shown for their own lines instead of "You". Empty means "You".
     static var myName: String {
         get { defaults.string(forKey: "myName") ?? "" }

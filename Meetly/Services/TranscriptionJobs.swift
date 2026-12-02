@@ -256,6 +256,8 @@ final class TranscriptionJobs {
         await controller.generate()
         if let error = controller.errorMessage {
             failures[session.id] = "Transcribed, but the summary couldn't be written: \(error)"
+        } else {
+            MeetingNotifications.shared.summaryReady(for: session)
         }
     }
 

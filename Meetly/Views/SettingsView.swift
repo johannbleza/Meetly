@@ -62,6 +62,8 @@ struct SettingsView: View {
     @State private var whisperModel = AppSettings.whisperModel
     @State private var transcriptionLanguage = AppSettings.transcriptionLanguage
     @State private var myName = AppSettings.myName
+    @State private var notifySummaryReady = AppSettings.notifySummaryReady
+    @State private var notifyDetectedCalls = AppSettings.notifyDetectedCalls
     @State private var useCalendar = AppSettings.useCalendar
     @State private var identifySpeakers = AppSettings.identifySpeakers
     @State private var aiProvider = AppSettings.aiProvider
@@ -109,6 +111,8 @@ struct SettingsView: View {
         .onChange(of: whisperModel) { _, newValue in AppSettings.whisperModel = newValue }
         .onChange(of: transcriptionLanguage) { _, newValue in AppSettings.transcriptionLanguage = newValue }
         .onChange(of: myName) { _, newValue in AppSettings.myName = newValue }
+        .onChange(of: notifySummaryReady) { _, newValue in AppSettings.notifySummaryReady = newValue }
+        .onChange(of: notifyDetectedCalls) { _, newValue in AppSettings.notifyDetectedCalls = newValue }
         .onChange(of: identifySpeakers) { _, newValue in AppSettings.identifySpeakers = newValue }
         .onChange(of: aiProvider) { _, newValue in
             AppSettings.aiProvider = newValue
@@ -207,6 +211,15 @@ struct SettingsView: View {
                 TextField("You", text: $myName)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 180)
+            }
+        }
+
+        SettingsSection("Notifications", footer: "Posted by Meets on this Mac. macOS asks for permission the first time.") {
+            SettingsRow(title: "Summary ready", subtitle: "When a meeting's summary is written while you're in another app. Click it to open the meeting.") {
+                settingsSwitch("Summary ready", isOn: $notifySummaryReady)
+            }
+            SettingsRow(title: "Call detected", subtitle: "When a call starts while the overlay is hidden, with a Record button.") {
+                settingsSwitch("Call detected", isOn: $notifyDetectedCalls)
             }
         }
 
