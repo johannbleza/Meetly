@@ -27,7 +27,9 @@ enum OverlayDock: Equatable {
 @Observable
 final class SessionManager {
     private(set) var state: MeetingState = .idle
-    private(set) var currentSession: MeetingSession?
+    private(set) var currentSession: MeetingSession? {
+        didSet { LiveSpeakerNames.shared.session = currentSession }
+    }
 
     /// The meeting being recorded or summarized. It can't be deleted or archived until that
     /// finishes, because transcripts and the summary are still being written into it.
@@ -615,6 +617,8 @@ final class SessionManager {
         } else if let currentSession {
             currentSession.endedAt = .now
             try? modelContext?.save()
+            // Tells the remote speakers apart in the background, from the saved meeting audio.
+            TranscriptionJobs.shared.identifySpeakersAfterMeeting(currentSession)
 
             if saveSummary {
                 lastCompletedSessionID = currentSession.id

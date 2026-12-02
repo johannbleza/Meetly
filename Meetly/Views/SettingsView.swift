@@ -60,6 +60,8 @@ struct SettingsView: View {
     @State private var transcriptionEngine = AppSettings.transcriptionEngine
     @State private var whisperModel = AppSettings.whisperModel
     @State private var transcriptionLanguage = AppSettings.transcriptionLanguage
+    @State private var myName = AppSettings.myName
+    @State private var identifySpeakers = AppSettings.identifySpeakers
     @State private var aiProvider = AppSettings.aiProvider
     @State private var claudeModel = AppSettings.claudeModel
     @State private var codexModel = AppSettings.codexModel
@@ -104,6 +106,8 @@ struct SettingsView: View {
         .onChange(of: transcriptionEngine) { _, newValue in AppSettings.transcriptionEngine = newValue }
         .onChange(of: whisperModel) { _, newValue in AppSettings.whisperModel = newValue }
         .onChange(of: transcriptionLanguage) { _, newValue in AppSettings.transcriptionLanguage = newValue }
+        .onChange(of: myName) { _, newValue in AppSettings.myName = newValue }
+        .onChange(of: identifySpeakers) { _, newValue in AppSettings.identifySpeakers = newValue }
         .onChange(of: aiProvider) { _, newValue in
             AppSettings.aiProvider = newValue
             statusMessage = nil
@@ -193,6 +197,17 @@ struct SettingsView: View {
             }
         }
 
+        SettingsSection("You") {
+            SettingsRow(
+                title: "Your name",
+                subtitle: "Shown for your own lines in transcripts, summaries and exports instead of \"You\". A meeting can use another name: click a name in its transcript."
+            ) {
+                TextField("You", text: $myName)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 180)
+            }
+        }
+
         SettingsSection("Startup and appearance") {
             SettingsRow(
                 title: "Open at login",
@@ -271,6 +286,48 @@ struct SettingsView: View {
         }
 
         if transcriptionEngine == .whisper, let error = WhisperModelStore.shared.lastError {
+            SettingsFootnote(text: error, color: AppTheme.danger)
+        }
+
+        speakersSection
+    }
+
+    @ViewBuilder
+    private var speakersSection: some View {
+        let store = SpeakerModelStore.shared
+        SettingsSection(
+            "Speakers",
+            footer: "Your lines come from your microphone. The people on the call share the meeting audio, so they're told apart after the meeting from its saved audio, on this Mac. Click a name in a transcript to rename that speaker."
+        ) {
+            if store.isInstalling {
+                SettingsRow(title: "Downloading speaker models", subtitle: "\(Int(store.downloadFraction * 100))% of about 11 MB.") {
+                    HStack(spacing: 12) {
+                        ProgressView(value: store.downloadFraction).frame(width: 120)
+                        Button("Cancel") { store.cancelInstall() }
+                    }
+                }
+            } else if store.isInstalled {
+                SettingsRow(
+                    title: "Tell speakers apart",
+                    subtitle: identifySpeakers
+                        ? "After each meeting, lines from the meeting audio are labeled Speaker 1, Speaker 2, … Needs saved meeting audio."
+                        : "Off. You can still run it from a meeting's menu ▸ Identify Speakers."
+                ) {
+                    settingsSwitch("Tell speakers apart", isOn: $identifySpeakers)
+                }
+                SettingsRow(title: "Speaker models downloaded", subtitle: "About 11 MB. Everything runs on this Mac.") {
+                    Button("Remove") { store.remove() }
+                }
+            } else {
+                SettingsRow(
+                    title: "Tell speakers apart",
+                    subtitle: "Downloads about 11 MB of speaker models once, from the same place as the Whisper models. After that, nothing leaves this Mac."
+                ) {
+                    Button("Download") { store.install() }
+                }
+            }
+        }
+        if let error = store.lastError {
             SettingsFootnote(text: error, color: AppTheme.danger)
         }
     }

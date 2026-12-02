@@ -142,6 +142,24 @@ struct HomeShellView: View {
                     )
                     return nil
                 }
+                // identify:<meeting id>: tells its remote speakers apart; prints the line tags.
+                E2EDriver.shared.register("identify") { [modelContext] argument in
+                    guard let id = UUID(uuidString: argument),
+                          let session = try modelContext.fetch(FetchDescriptor<MeetingSession>(predicate: #Predicate { $0.id == id })).first
+                    else { throw E2EError("bad arguments") }
+                    let turns = try await SpeakerIdentifier.turns(sessionID: id) { _ in }
+                    let count = SpeakerIdentifier.apply(turns, to: session)
+                    let turnText = turns.map { String(format: "%.1f-%.1f:%d", $0.start.timeIntervalSince(session.startedAt), $0.end.timeIntervalSince(session.startedAt), $0.speaker) }
+                    return "\(count) speakers; turns \(turnText.joined(separator: " "))"
+                }
+                // installSpeakers: downloads the speaker models into the real models folder.
+                E2EDriver.shared.register("installSpeakers") { _ in
+                    let store = SpeakerModelStore.shared
+                    store.install()
+                    while store.isInstalling { try await Task.sleep(for: .milliseconds(300)) }
+                    if let error = store.lastError { throw E2EError(error) }
+                    return SpeakerModelStore.installedFolder?.path
+                }
                 // import:<file path>
                 E2EDriver.shared.register("import") { [modelContext, sessionManager] argument in
                     guard let id = await TranscriptionJobs.shared.importFile(URL(fileURLWithPath: argument), modelContext: modelContext) else {

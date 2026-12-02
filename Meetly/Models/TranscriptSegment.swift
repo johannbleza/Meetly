@@ -8,7 +8,7 @@ enum Speaker: String, Codable, CaseIterable {
     var label: String {
         switch self {
         case .me: "You"
-        case .other: "Other"
+        case .other: "Speaker"
         }
     }
 
@@ -40,6 +40,9 @@ final class TranscriptSegment {
     var spokenAt: Date?
     /// This line in `MeetingSession.translationLanguage`, if the transcript was translated.
     var translatedText: String?
+    /// Which remote speaker said a meeting-audio line (1, 2, …), once speakers were told apart
+    /// on this Mac (`SpeakerIdentifier`). Nil for "You" and before identification.
+    var speakerTag: Int?
     var session: MeetingSession?
 
     /// When this line was said, as near as is known.

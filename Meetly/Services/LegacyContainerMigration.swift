@@ -42,6 +42,11 @@ nonisolated enum AppStoragePaths {
         defaultRoot.appending(path: "WhisperModels", directoryHint: .isDirectory)
     }
 
+    /// SpeakerKit's speaker-identification models; like Whisper's, kept in the real folder.
+    static var speakerModels: URL {
+        defaultRoot.appending(path: "SpeakerModels", directoryHint: .isDirectory)
+    }
+
     fileprivate static let storeFileName = "default.store"
 }
 

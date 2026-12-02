@@ -52,6 +52,8 @@ struct SessionDetailView: View {
     @State private var isRetranscribing = false
     @State private var translator = TranscriptTranslator()
     @State private var showsTranslation = true
+    @State private var renamingSpeakerKey: String?
+    @State private var speakerNameDraft = ""
     @FocusState private var isSearchFocused: Bool
 
     private static let columnWidth = AppTheme.pageMaxWidth
@@ -115,6 +117,24 @@ struct SessionDetailView: View {
         }
         .onChange(of: showsTranslation) { _, _ in loadTranscriptRows() }
         .onChange(of: session.translationLanguage) { _, _ in loadTranscriptRows() }
+        .onChange(of: session.speakerNamesJSON) { _, _ in loadTranscriptRows() }
+        .onChange(of: session.speakersIdentifiedAt) { _, _ in loadTranscriptRows() }
+        .alert("Rename \(renamingSpeakerKey.map { session.speakerName(for: $0) } ?? "")", isPresented: Binding(
+            get: { renamingSpeakerKey != nil },
+            set: { if !$0 { renamingSpeakerKey = nil } }
+        )) {
+            TextField(renamingSpeakerKey.map(SpeakerNames.defaultName(for:)) ?? "", text: $speakerNameDraft)
+            Button("Rename") {
+                if let key = renamingSpeakerKey { session.renameSpeaker(key, to: speakerNameDraft) }
+                renamingSpeakerKey = nil
+            }
+            .keyboardShortcut(.defaultAction)
+            Button("Cancel", role: .cancel) { renamingSpeakerKey = nil }
+        } message: {
+            Text(renamingSpeakerKey == "me"
+                 ? "Your name in this meeting. Set it for every meeting in Settings ▸ General."
+                 : "Every line from this speaker in this meeting gets the name. Leave it empty to go back to the default.")
+        }
         // Files, folders and images dropped anywhere on the page are attached to the meeting.
         .onDrop(of: DroppedAttachments.acceptedTypes, isTargeted: $isDropTargeted) { providers in
             Task {
@@ -231,6 +251,9 @@ struct SessionDetailView: View {
             session: session,
             onRename: { isEditingTitle = true },
             onRetranscribe: canRetranscribe ? { isRetranscribing = true } : nil,
+            onIdentifySpeakers: canRetranscribe && SpeakerModelStore.shared.isInstalled
+                && session.segments.contains(where: { $0.speaker == .other })
+                ? { TranscriptionJobs.shared.identifySpeakers(session) } : nil,
             onSetLanguage: { language in
                 let app = AppSettings.transcriptionLanguage
                 session.transcriptionLanguage = language == app ? nil : language
@@ -434,7 +457,7 @@ struct SessionDetailView: View {
                 ForEach(rows.filter { !deletedSegmentIDs.contains($0.id) }.map { EditRow(session: transcriptEditSession, row: $0) }) { entry in
                     let row = entry.row
                     TranscriptLineEditor(
-                        speakerLabel: row.speaker.label,
+                        speakerLabel: row.speakerName,
                         elapsedText: row.elapsedText,
                         text: Binding(
                             get: { transcriptDrafts[row.id] ?? row.text },
@@ -454,7 +477,8 @@ struct SessionDetailView: View {
                         row: row,
                         isCurrent: row.id == currentID,
                         canPlay: audioPlayer.hasAudio && audioPlayer.canPlay(at: row.startTime),
-                        onPlay: { audioPlayer.play(from: row.startTime) }
+                        onPlay: { audioPlayer.play(from: row.startTime) },
+                        onRenameSpeaker: { beginRenamingSpeaker(row.speakerKey) }
                     )
                     .equatable()
                 }
@@ -715,6 +739,11 @@ struct SessionDetailView: View {
         updateTranscriptSearch()
     }
 
+    private func beginRenamingSpeaker(_ key: String) {
+        speakerNameDraft = session.speakerNames[key] ?? ""
+        renamingSpeakerKey = key
+    }
+
     private static func makeTranscriptRows(from session: MeetingSession, translated: Bool) -> [TranscriptRowModel] {
         let showsTranslation = translated && session.translationLanguage != nil
         return session.segments
@@ -727,6 +756,8 @@ struct SessionDetailView: View {
                     elapsedText: MeetingMarkdownExporter.elapsedTimestamp(segment.startTime, since: session.startedAt),
                     clockText: segment.startTime.formatted(date: .omitted, time: .standard),
                     speaker: segment.speaker,
+                    speakerKey: segment.speakerKey,
+                    speakerName: session.speakerName(of: segment),
                     text: translation ?? segment.text,
                     originalText: translation == nil ? nil : segment.text,
                     highlightQuery: ""
@@ -744,6 +775,7 @@ private struct MeetingShareButton: View {
     var onRename: (() -> Void)?
     /// Nil when there's no saved audio, or it's recording or already transcribing.
     var onRetranscribe: (() -> Void)?
+    var onIdentifySpeakers: (() -> Void)?
     var onSetLanguage: ((String) -> Void)?
     var onExport: (() -> Void)?
     var onArchive: (() -> Void)?
@@ -784,6 +816,11 @@ private struct MeetingShareButton: View {
                 }
                 Button("Re-transcribe…") { onRetranscribe?() }
                     .disabled(onRetranscribe == nil)
+                Button("Identify Speakers") { onIdentifySpeakers?() }
+                    .disabled(onIdentifySpeakers == nil)
+                    .help(SpeakerModelStore.shared.isInstalled
+                          ? "Tell the people on the call apart from the saved meeting audio"
+                          : "Install speaker identification in Settings ▸ Transcription")
                 if let onSetLanguage {
                     Menu("Transcription Language") {
                         let current = session.transcriptionLanguage ?? AppSettings.transcriptionLanguage
@@ -1055,6 +1092,9 @@ private struct TranscriptRowModel: Identifiable, Equatable {
     let elapsedText: String
     let clockText: String
     let speaker: Speaker
+    /// "me", "other" or "other-N" (`SpeakerNames`), and the name shown for it.
+    let speakerKey: String
+    let speakerName: String
     let text: String
     /// The line in its original language, under a translated `text`.
     var originalText: String? = nil
@@ -1067,6 +1107,8 @@ private struct TranscriptRowModel: Identifiable, Equatable {
             elapsedText: elapsedText,
             clockText: clockText,
             speaker: speaker,
+            speakerKey: speakerKey,
+            speakerName: speakerName,
             text: text,
             originalText: originalText,
             highlightQuery: query
@@ -1094,15 +1136,23 @@ private struct TranscriptRowView: View, Equatable {
     /// Its audio was saved, so its time plays it.
     var canPlay = false
     var onPlay: (() -> Void)?
+    var onRenameSpeaker: (() -> Void)?
 
     @State private var isHovered = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 7) {
-                Text(row.speaker.label)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(AppTheme.textPrimary)
+                Button {
+                    onRenameSpeaker?()
+                } label: {
+                    Text(row.speakerName)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                }
+                .buttonStyle(.plain)
+                .clickableCursor()
+                .help("Rename \(row.speakerName) in this meeting")
                 if canPlay, let onPlay {
                     Button(action: onPlay) {
                         HStack(spacing: 3) {

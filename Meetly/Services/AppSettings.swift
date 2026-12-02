@@ -140,6 +140,18 @@ enum AppSettings {
         set { defaults.set(newValue, forKey: "transcriptionLanguage") }
     }
 
+    /// The user's name, shown for their own lines instead of "You". Empty means "You".
+    static var myName: String {
+        get { defaults.string(forKey: "myName") ?? "" }
+        set { defaults.set(newValue, forKey: "myName") }
+    }
+
+    /// Tell remote speakers apart after each meeting, once the models are installed. On by default.
+    static var identifySpeakers: Bool {
+        get { defaults.object(forKey: "identifySpeakers") == nil ? true : defaults.bool(forKey: "identifySpeakers") }
+        set { defaults.set(newValue, forKey: "identifySpeakers") }
+    }
+
     /// Keep each meeting's audio on this Mac, for playing it back from the transcript.
     /// On by default; it never leaves the Mac.
     static var saveMeetingAudio: Bool {

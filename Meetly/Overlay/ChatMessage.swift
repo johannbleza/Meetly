@@ -26,8 +26,8 @@ enum ChatMessageSender: Equatable {
 
     var label: String {
         switch self {
-        case .me: "You"
-        case .other: "Other"
+        case .me: LiveSpeakerNames.shared.name(for: "me")
+        case .other: LiveSpeakerNames.shared.name(for: "other")
         case .user: "You"
         case .assistant: "AI"
         }

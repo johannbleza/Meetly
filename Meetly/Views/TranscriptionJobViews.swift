@@ -88,6 +88,14 @@ struct RetranscribeSheet: View {
 struct TranscriptionJobBanner: View {
     let sessionID: UUID
 
+    static func title(of kind: TranscriptionJobs.Job.Kind) -> String {
+        switch kind {
+        case .importFile: "Importing recording"
+        case .retranscribe: "Re-transcribing"
+        case .identifySpeakers: "Identifying speakers"
+        }
+    }
+
     var body: some View {
         let jobs = TranscriptionJobs.shared
         if let job = jobs.jobs[sessionID] {
@@ -101,7 +109,7 @@ struct TranscriptionJobBanner: View {
                         .controlSize(.small)
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(job.kind == .importFile ? "Importing recording" : "Re-transcribing")
+                    Text(Self.title(of: job.kind))
                         .font(.system(size: 13, weight: .semibold))
                     Text(job.status + (job.progress.map { " \(Int(($0 * 100).rounded()))%" } ?? ""))
                         .font(.system(size: 12))

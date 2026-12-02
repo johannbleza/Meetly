@@ -116,10 +116,13 @@ struct NotchSpeakerTag: View {
     var isDimmed = false
 
     var body: some View {
+        // Names can be long ("Speaker", or one the user typed): one line, cut short.
         Text(sender.label)
             .font(.system(size: 10, weight: .semibold))
             .foregroundStyle(color.opacity(isDimmed ? 0.55 : 1))
-            .frame(width: 34, alignment: .leading)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(width: 46, alignment: .leading)
     }
 
     private var color: Color {

@@ -14,6 +14,11 @@ final class MeetingSession {
     var transcriptionLanguage: String?
     /// The language the transcript was translated into on this Mac, if it was.
     var translationLanguage: String?
+    /// When the remote speakers were last told apart (`SpeakerIdentifier`).
+    var speakersIdentifiedAt: Date?
+    /// The names given to this meeting's speakers, JSON `[speaker key: name]` (`speakerNames`).
+    /// A string rather than a dictionary so existing stores migrate.
+    var speakerNamesJSON: String?
     var isArchived: Bool?
     var archivedAt: Date?
     /// Set while the meeting is pinned to the top of the meetings list.

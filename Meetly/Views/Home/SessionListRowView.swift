@@ -443,7 +443,7 @@ enum SearchSnippet {
             guard occurrences > 0 else { continue }
             count += occurrences
             if first == nil, let range = segment.text.range(of: needle, options: options) {
-                first = (segment.speaker.label, segment.text, range)
+                first = (segment.session?.speakerName(of: segment) ?? segment.speaker.label, segment.text, range)
             }
         }
         for part in summaryParts {

@@ -29,7 +29,7 @@ enum MeetingContextBuilder {
     static func transcriptText(for session: MeetingSession) -> String {
         session.segments
             .sorted { $0.timestamp < $1.timestamp }
-            .map { "[\($0.speaker.label)] \($0.text)" }
+            .map { "[\(session.speakerName(of: $0))] \($0.text)" }
             .joined(separator: "\n")
     }
 

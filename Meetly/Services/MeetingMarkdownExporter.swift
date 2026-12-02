@@ -57,7 +57,7 @@ enum MeetingMarkdownExporter {
         } else {
             for segment in sortedSegments {
                 let time = segment.timestamp.formatted(date: .omitted, time: .standard)
-                lines.append("**\(segment.speaker.label)** _(\(time))_")
+                lines.append("**\(session.speakerName(of: segment))** _(\(time))_")
                 lines.append("")
                 lines.append(segment.text)
                 lines.append("")
@@ -94,7 +94,7 @@ enum MeetingMarkdownExporter {
             .sorted { $0.timestamp < $1.timestamp }
             .map { segment in
                 let elapsed = elapsedTimestamp(segment.startTime, since: session.startedAt)
-                return "\(segment.speaker.label) (\(elapsed)): \(segment.text)"
+                return "\(session.speakerName(of: segment)) (\(elapsed)): \(segment.text)"
             }
             .joined(separator: "\n\n")
     }

@@ -30,7 +30,7 @@ nonisolated enum FileTranscriber {
         }
     }
 
-    private static let sampleRate = 16_000.0
+    static let sampleRate = 16_000.0
 
     // MARK: Whisper
 

@@ -10,7 +10,7 @@ import SwiftData
 @Observable
 final class TranscriptionJobs {
     struct Job: Equatable {
-        enum Kind { case retranscribe, importFile }
+        enum Kind { case retranscribe, importFile, identifySpeakers }
 
         let kind: Kind
         var status: String
@@ -76,6 +76,7 @@ final class TranscriptionJobs {
                 }
                 try Task.checkCancellation()
                 replaceTranscript(of: session, with: segments, language: options.language, modelContext: modelContext)
+                await identifySpeakersIfInstalled(session)
                 if updateSummary {
                     await summarize(session, modelContext: modelContext)
                 }
@@ -130,6 +131,7 @@ final class TranscriptionJobs {
                     return
                 }
                 replaceTranscript(of: session, with: segments, language: options.language, modelContext: modelContext)
+                await identifySpeakersIfInstalled(session)
                 await summarize(session, modelContext: modelContext)
             } catch is CancellationError {
                 failures[sessionID] = "Import stopped. The meeting keeps whatever was transcribed before it stopped."
@@ -143,6 +145,56 @@ final class TranscriptionJobs {
 
     /// Audio and video types the importer offers.
     static let importableTypes = ["public.audio", "public.movie"]
+
+    // MARK: Speakers
+
+    /// Tells a meeting's remote speakers apart from its saved meeting audio, on this Mac.
+    func identifySpeakers(_ session: MeetingSession) {
+        let sessionID = session.id
+        guard jobs[sessionID] == nil else { return }
+        failures[sessionID] = nil
+        jobs[sessionID] = Job(kind: .identifySpeakers, status: "Telling speakers apart…", progress: nil)
+        tasks[sessionID] = Task {
+            defer { finish(sessionID) }
+            do {
+                try await runIdentification(session)
+            } catch is CancellationError {
+            } catch {
+                logger.error("Identifying speakers failed: \(error.localizedDescription, privacy: .public)")
+                failures[sessionID] = error.localizedDescription
+            }
+        }
+    }
+
+    /// After a meeting, when the models are installed and the setting is on. Quietly skipped otherwise.
+    func identifySpeakersAfterMeeting(_ session: MeetingSession) {
+        guard AppSettings.identifySpeakers, SpeakerModelStore.shared.isInstalled,
+              session.segments.contains(where: { $0.speaker == .other }),
+              MeetingAudioLibrary.files(for: session.id).contains(where: { $0.source == .system }) else { return }
+        identifySpeakers(session)
+    }
+
+    /// Part of a transcription job: a failure here doesn't fail the transcript.
+    private func identifySpeakersIfInstalled(_ session: MeetingSession) async {
+        guard AppSettings.identifySpeakers, SpeakerModelStore.shared.isInstalled,
+              session.segments.contains(where: { $0.speaker == .other }) else { return }
+        do {
+            try await runIdentification(session)
+        } catch {
+            logger.error("Identifying speakers failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private func runIdentification(_ session: MeetingSession) async throws {
+        let sessionID = session.id
+        update(sessionID, status: "Telling speakers apart…", progress: 0)
+        let turns = try await SpeakerIdentifier.turns(sessionID: sessionID) { [weak self] fraction in
+            await MainActor.run { self?.update(sessionID, status: "Telling speakers apart…", progress: fraction) }
+        }
+        try Task.checkCancellation()
+        let count = SpeakerIdentifier.apply(turns, to: session)
+        logger.info("Identified \(count) remote speakers")
+    }
 
     // MARK: Shared
 
@@ -192,8 +244,9 @@ final class TranscriptionJobs {
             session.segments.append(segment)
         }
         session.transcriptionLanguage = language == AppSettings.transcriptionLanguage ? nil : language
-        // A translation was of the old lines.
+        // A translation and identified speakers were of the old lines.
         session.translationLanguage = nil
+        session.speakersIdentifiedAt = nil
         try? modelContext.save()
     }
 

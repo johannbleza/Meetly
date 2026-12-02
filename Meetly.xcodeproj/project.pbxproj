@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		A1B2C3D4E5F6A7B8C9D0E1F2 /* WhisperKit in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D4E5F6A7B8C9D0E1F4 /* WhisperKit */; };
+		B5C6D7E8F9A0B1C2D3E4F5A6 /* SpeakerKit in Frameworks */ = {isa = PBXBuildFile; productRef = B5C6D7E8F9A0B1C2D3E4F5A7 /* SpeakerKit */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -28,6 +29,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A1B2C3D4E5F6A7B8C9D0E1F2 /* WhisperKit in Frameworks */,
+				B5C6D7E8F9A0B1C2D3E4F5A6 /* SpeakerKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -71,6 +73,7 @@
 			name = Meetly;
 			packageProductDependencies = (
 				A1B2C3D4E5F6A7B8C9D0E1F4 /* WhisperKit */,
+				B5C6D7E8F9A0B1C2D3E4F5A7 /* SpeakerKit */,
 			);
 			productName = Meetly;
 			productReference = 210189DC301E396300BDB8C3 /* Meets.app */;
@@ -371,6 +374,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = A1B2C3D4E5F6A7B8C9D0E1F3 /* XCRemoteSwiftPackageReference "WhisperKit" */;
 			productName = WhisperKit;
+		};
+		B5C6D7E8F9A0B1C2D3E4F5A7 /* SpeakerKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A1B2C3D4E5F6A7B8C9D0E1F3 /* XCRemoteSwiftPackageReference "WhisperKit" */;
+			productName = SpeakerKit;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
