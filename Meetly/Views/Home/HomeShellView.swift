@@ -147,9 +147,19 @@ struct HomeShellView: View {
                 listFilter = .meetings
                 navigate(to: .meeting(sessionID))
             }
+            .onChange(of: sessionManager.openMeetingRequest, initial: true) { _, sessionID in
+                guard let sessionID else { return }
+                sessionManager.openMeetingRequest = nil
+                closeSearch(animated: false)
+                if archivedSessions.contains(where: { $0.id == sessionID }) {
+                    listFilter = .archived
+                }
+                push(.meeting(sessionID))
+            }
             .onChange(of: sessionPendingDelete) { _, newValue in
                 showDeleteConfirmation = newValue != nil
             }
+            .meetingRenameAlert()
             .alert("Delete meeting?", isPresented: $showDeleteConfirmation) {
                 Button("Cancel", role: .cancel) {
                     sessionPendingDelete = nil

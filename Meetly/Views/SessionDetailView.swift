@@ -36,6 +36,7 @@ struct SessionDetailView: View {
     @State private var transcriptRows: [TranscriptRowModel] = []
     @State private var loadedTranscriptSessionID: UUID?
     @State private var didCopyTranscript = false
+    @State private var isEditingTitle = false
     @FocusState private var isSearchFocused: Bool
 
     private static let columnWidth = AppTheme.pageMaxWidth
@@ -140,11 +141,7 @@ struct SessionDetailView: View {
                 headerActions
                     .opacity(Double(hero?.progress ?? 1))
             }
-            Text(session.displayTitle)
-                .font(.system(size: 32, weight: .semibold))
-                .foregroundStyle(AppTheme.textPrimary)
-                .lineLimit(3)
-                .fixedSize(horizontal: false, vertical: true)
+            EditableMeetingTitle(session: session, isEditing: $isEditingTitle)
                 .opacity(hero == nil ? 1 : 0)
         }
     }
@@ -189,6 +186,7 @@ struct SessionDetailView: View {
     private var headerActions: some View {
         MeetingShareButton(
             session: session,
+            onRename: { isEditingTitle = true },
             onExport: onExport,
             onArchive: onArchive,
             onUnarchive: onUnarchive,
@@ -561,6 +559,7 @@ struct SessionDetailView: View {
 private struct MeetingShareButton: View {
     @Environment(\.modelContext) private var modelContext
     let session: MeetingSession
+    var onRename: (() -> Void)?
     var onExport: (() -> Void)?
     var onArchive: (() -> Void)?
     var onUnarchive: (() -> Void)?
@@ -595,6 +594,10 @@ private struct MeetingShareButton: View {
                 .frame(width: 1, height: 30)
 
             Menu {
+                if let onRename {
+                    Button("Rename…", action: onRename)
+                    Divider()
+                }
                 Button("Copy Summary") {
                     MeetingMarkdownExporter.copyToPasteboard(MeetingMarkdownExporter.summaryMarkdown(for: session))
                 }

@@ -154,6 +154,7 @@ final class OverlayPanelController: NotchPanelControllerDelegate {
         rebuildPanelIfNeeded()
         #if DEBUG
         NotchDemoDriver.shared.startIfRequested(sessionManager: sessionManager)
+        E2EDriver.shared.startIfRequested(sessionManager: sessionManager)
         #endif
     }
 

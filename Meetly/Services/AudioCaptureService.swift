@@ -36,6 +36,11 @@ final class AudioCaptureService {
     /// Starts microphone capture only. System/meeting audio is opt-in via `enableSystemAudioViaPicker()`.
     func start() async throws -> String? {
         wireCaptureCallbacks()
+        #if DEBUG
+        // End-to-end tests feed audio files instead, and must not hold the real mic: another
+        // copy of Meets would take that for a call.
+        if E2EDriver.isActive { return nil }
+        #endif
         microphoneCapture.setMuted(false)
         try microphoneCapture.start()
         isSystemAudioRunning = false
@@ -108,6 +113,9 @@ final class AudioCaptureService {
 
     func resume() async throws -> String? {
         wireCaptureCallbacks()
+        #if DEBUG
+        if E2EDriver.isActive { return nil }
+        #endif
         try microphoneCapture.start()
         if isSystemAudioRunning {
             // Prefer silent programmatic resume only when TCC is already granted;

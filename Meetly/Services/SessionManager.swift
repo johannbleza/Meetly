@@ -62,6 +62,15 @@ final class SessionManager {
     private(set) var overlayDock: OverlayDock = .notch
     private(set) var aiProviderSelection: AIProvider = AppSettings.aiProvider
     private(set) var lastCompletedSessionID: UUID?
+    /// A meeting to show in the main window, asked for from outside it (a notification,
+    /// Spotlight, a shortcut). The main window navigates there and clears it.
+    var openMeetingRequest: UUID?
+
+    /// Opens the main window on a meeting.
+    func openMeeting(_ id: UUID) {
+        MainWindowController.shared.showMainWindow()
+        openMeetingRequest = id
+    }
     /// A call waiting for the user to choose whether to record it.
     private(set) var detectedMeetingPrompt: DetectedMeeting?
     /// When the recording will stop on its own because the call ended.
@@ -468,6 +477,23 @@ final class SessionManager {
             router.processSystemBuffer(buffer)
         }
     }
+
+    #if DEBUG
+    /// Plays an audio file into the recording as if it came from the mic or the meeting audio,
+    /// through the same router the capture taps use. Feeding the mic mutes the real one first.
+    func debugFeedAudio(from url: URL, system: Bool) async throws -> TimeInterval {
+        guard isMeetingActive else { throw E2EError("not recording") }
+        let router = audioSourceRouter
+        if !system { setMicrophoneMuted(true) }
+        return try await DebugAudioFeeder.feed(url) { buffer in
+            if system {
+                router.processSystemBuffer(buffer)
+            } else {
+                router.processMicBuffer(buffer)
+            }
+        }
+    }
+    #endif
 
     private func handleSystemChannelError(_ error: Error) {
         warningMessage = "Meeting audio transcription failed: \(error.localizedDescription)"
@@ -1334,7 +1360,7 @@ final class SessionManager {
             for item in summary.actionItems {
                 modelContext.insert(item)
             }
-            session.title = output.title
+            session.applyGeneratedTitle(output.title)
             session.summary = summary
             modelContext.insert(summary)
             try modelContext.save()

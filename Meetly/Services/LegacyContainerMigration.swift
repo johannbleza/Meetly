@@ -5,8 +5,23 @@ import OSLog
 /// locations would be shared with every other unsandboxed app.
 nonisolated enum AppStoragePaths {
     static var root: URL {
+        #if DEBUG
+        if let debugRootOverride { return debugRootOverride }
+        #endif
+        return defaultRoot
+    }
+
+    private static var defaultRoot: URL {
         URL.applicationSupportDirectory.appending(path: "Meetly", directoryHint: .isDirectory)
     }
+
+    #if DEBUG
+    /// Debug builds launched with `-MeetlyStoreRoot <folder>` keep meetings, audio and every other
+    /// file there instead, so end-to-end tests never touch the real meetings. Whisper models stay
+    /// in the real folder so tests don't download them again.
+    static let debugRootOverride: URL? = UserDefaults.standard.string(forKey: "MeetlyStoreRoot")
+        .flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true) }
+    #endif
 
     static var store: URL {
         root.appending(path: storeFileName)
@@ -19,7 +34,7 @@ nonisolated enum AppStoragePaths {
     }
 
     static var whisperModels: URL {
-        root.appending(path: "WhisperModels", directoryHint: .isDirectory)
+        defaultRoot.appending(path: "WhisperModels", directoryHint: .isDirectory)
     }
 
     fileprivate static let storeFileName = "default.store"
@@ -32,6 +47,10 @@ nonisolated enum LegacyContainerMigration {
     private static let logger = Logger(subsystem: "johann.Meetly", category: "LegacyContainerMigration")
 
     static func runIfNeeded() {
+        #if DEBUG
+        // A test store starts empty: never copy the old container's meetings into it.
+        if AppStoragePaths.debugRootOverride != nil { return }
+        #endif
         guard let bundleIdentifier = Bundle.main.bundleIdentifier else { return }
         let libraryFolder = FileManager.default.homeDirectoryForCurrentUser
             .appending(path: "Library/Containers/\(bundleIdentifier)/Data/Library", directoryHint: .isDirectory)

@@ -285,6 +285,7 @@ extension View {
                 Button("Continue Meeting", action: onContinue)
             }
             Divider()
+            Button("Rename…") { MeetingRenamer.shared.begin(session) }
             if let onTogglePin = actions.onTogglePin {
                 Button(PinStaging.shared.shows(session) ? "Unpin" : "Pin", action: onTogglePin)
             }

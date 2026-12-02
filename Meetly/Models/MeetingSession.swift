@@ -7,6 +7,8 @@ final class MeetingSession {
     var startedAt: Date
     var endedAt: Date?
     var title: String?
+    /// Set once the user renames the meeting, so a regenerated summary keeps their title.
+    var titleEditedAt: Date?
     var isArchived: Bool?
     var archivedAt: Date?
     /// Set while the meeting is pinned to the top of the meetings list.
@@ -52,6 +54,22 @@ final class MeetingSession {
     var displayTitle: String {
         if let title, !title.isEmpty { return title }
         return startedAt.formatted(date: .abbreviated, time: .shortened)
+    }
+
+    /// A title from the AI, unless the user has named the meeting themselves.
+    func applyGeneratedTitle(_ generated: String) {
+        guard titleEditedAt == nil else { return }
+        let trimmed = generated.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { title = trimmed }
+    }
+
+    /// The user's own title. An empty name leaves the title as it was.
+    func rename(to newTitle: String) {
+        let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != title else { return }
+        title = trimmed
+        titleEditedAt = .now
+        try? modelContext?.save()
     }
 
     var isArchivedValue: Bool {

@@ -108,6 +108,6 @@ final class MeetingSummaryController {
             return item
         }
 
-        session.title = output.title
+        session.applyGeneratedTitle(output.title)
     }
 }
