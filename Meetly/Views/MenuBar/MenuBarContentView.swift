@@ -59,6 +59,13 @@ struct MenuBarContentView: View {
             Label("Settings…", systemImage: "gearshape")
         }
 
+        Button {
+            openWindow(id: SetupView.windowID)
+            NSApplication.shared.activate(ignoringOtherApps: true)
+        } label: {
+            Label("Set Up Meets…", systemImage: "checklist")
+        }
+
         Divider()
 
         quitButton
@@ -174,6 +181,13 @@ struct MenuBarContentView: View {
             SettingsWindow.open(with: openWindow)
         } label: {
             Label("Settings…", systemImage: "gearshape")
+        }
+
+        Button {
+            openWindow(id: SetupView.windowID)
+            NSApplication.shared.activate(ignoringOtherApps: true)
+        } label: {
+            Label("Set Up Meets…", systemImage: "checklist")
         }
 
         Divider()

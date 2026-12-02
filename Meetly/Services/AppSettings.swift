@@ -3,6 +3,15 @@ import Foundation
 enum AppSettings {
     private static let defaults = UserDefaults.standard
 
+    /// For settings the app writes itself (hot keys, setup done): in E2E runs their own
+    /// `johann.Meetly.e2e` domain, because the Debug app shares the real app's defaults.
+    static var testSafeDefaults: UserDefaults {
+        #if DEBUG
+        if E2EDriver.isActive { return UserDefaults(suiteName: "johann.Meetly.e2e") ?? .standard }
+        #endif
+        return .standard
+    }
+
     /// Read when a meeting starts; changes apply to the next meeting.
     static var transcriptionEngine: TranscriptionEngine {
         get {

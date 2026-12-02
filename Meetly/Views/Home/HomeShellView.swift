@@ -1,4 +1,6 @@
+import AVFoundation
 import CoreSpotlight
+import EventKit
 import SwiftData
 import SwiftUI
 
@@ -124,7 +126,22 @@ struct HomeShellView: View {
             )
             .background(alignment: .topLeading) { keyboardShortcuts }
             .onAppear {
+                // First launch with an empty library: the setup opens over the window.
+                if SetupState.shouldOpenOnLaunch(context: modelContext) {
+                    openWindow(id: SetupView.windowID)
+                }
                 #if DEBUG
+                // setupState: what the setup's checks see.
+                E2EDriver.shared.register("setupState") { _ in
+                    let checks = SetupChecks.shared
+                    await checks.refresh()
+                    let tools = CLIAgent.allCases.map { "\($0.rawValue)=\(checks.tools[$0].map { "\($0)" } ?? "?")" }
+                    return "mic=\(checks.microphone.rawValue) calendar=\(checks.calendar.rawValue) \(tools.joined(separator: " ")) appleIntelligence=\(checks.appleIntelligenceMessage ?? "available") whisper=\(WhisperModelStore.shared.isInstalled(AppSettings.whisperModel)) complete=\(SetupState.isComplete)"
+                }
+                E2EDriver.shared.register("openSetup") { [openWindow] _ in
+                    openWindow(id: SetupView.windowID)
+                    return nil
+                }
                 E2EDriver.shared.register("settings") { [openWindow] _ in
                     SettingsWindow.open(with: openWindow)
                     return nil

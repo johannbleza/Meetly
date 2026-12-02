@@ -94,13 +94,7 @@ struct HotKeyCombo: Equatable {
 
 /// The user's hot keys. A missing value means the default; "none" means cleared.
 enum HotKeySettings {
-    private static var defaults: UserDefaults {
-        #if DEBUG
-        // Tests record keys in their own domain, never the real app's settings.
-        if E2EDriver.isActive { return UserDefaults(suiteName: "johann.Meetly.e2e") ?? .standard }
-        #endif
-        return .standard
-    }
+    private static var defaults: UserDefaults { AppSettings.testSafeDefaults }
 
     private static func key(_ action: HotKeyAction) -> String { "hotKey." + action.rawValue }
 

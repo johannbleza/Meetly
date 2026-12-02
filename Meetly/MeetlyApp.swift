@@ -90,6 +90,14 @@ struct MeetlyApp: App {
         .defaultSize(width: 960, height: 700)
         .windowResizability(.contentMinSize)
 
+        Window("Set Up Meets", id: SetupView.windowID) {
+            SetupView()
+                .preferredColorScheme(appTheme.colorScheme)
+        }
+        .windowResizability(.contentSize)
+        .windowStyle(.hiddenTitleBar)
+        .defaultPosition(.center)
+
         MenuBarExtra {
             MenuBarContentView(sessionManager: sessionManager)
                 .modelContainer(sharedModelContainer)

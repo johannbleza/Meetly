@@ -58,6 +58,7 @@ private enum SettingsPage: CaseIterable, Hashable {
 }
 
 struct SettingsView: View {
+    @Environment(\.openWindow) private var openSetupWindow
     @State private var page: SettingsPage = .general
     @State private var transcriptionEngine = AppSettings.transcriptionEngine
     @State private var whisperModel = AppSettings.whisperModel
@@ -236,6 +237,15 @@ struct SettingsView: View {
         SettingsSection("Spotlight and Shortcuts", footer: "Spotlight's index stays on this Mac. In Shortcuts, Meets can start and stop a recording and answer a question about your last meeting.") {
             SettingsRow(title: "Show meetings in Spotlight", subtitle: "Titles, summaries, tags and transcripts, searchable from Spotlight. Click a result to open the meeting.") {
                 settingsSwitch("Show meetings in Spotlight", isOn: $indexInSpotlight)
+            }
+        }
+
+        SettingsSection("Setup") {
+            SettingsRow(title: "Set up Meets", subtitle: "Check the microphone, the AI tools' sign-in and the transcription model, as on first launch.") {
+                Button("Open Setup…") {
+                    openSetupWindow(id: SetupView.windowID)
+                    NSApplication.shared.activate(ignoringOtherApps: true)
+                }
             }
         }
 
