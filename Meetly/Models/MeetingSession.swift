@@ -9,6 +9,9 @@ final class MeetingSession {
     var title: String?
     /// Set once the user renames the meeting, so a regenerated summary keeps their title.
     var titleEditedAt: Date?
+    /// The language this meeting is transcribed in, when it differs from the app's setting
+    /// (`TranscriptionLanguage`). Optional so existing stores migrate.
+    var transcriptionLanguage: String?
     var isArchived: Bool?
     var archivedAt: Date?
     /// Set while the meeting is pinned to the top of the meetings list.

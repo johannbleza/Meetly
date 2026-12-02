@@ -128,6 +128,28 @@ struct HomeShellView: View {
                     SettingsWindow.open(with: openWindow)
                     return nil
                 }
+                // retranscribe:<meeting id>,<whisper model or apple>,<language>
+                E2EDriver.shared.register("retranscribe") { [modelContext] argument in
+                    let parts = argument.split(separator: ",").map(String.init)
+                    guard parts.count == 3, let id = UUID(uuidString: parts[0]),
+                          let session = try modelContext.fetch(FetchDescriptor<MeetingSession>(predicate: #Predicate { $0.id == id })).first
+                    else { throw E2EError("bad arguments") }
+                    TranscriptionJobs.shared.retranscribe(
+                        session,
+                        options: FileTranscriber.Options(whisperModel: WhisperModel(rawValue: parts[1]), language: parts[2]),
+                        updateSummary: false,
+                        modelContext: modelContext
+                    )
+                    return nil
+                }
+                // import:<file path>
+                E2EDriver.shared.register("import") { [modelContext, sessionManager] argument in
+                    guard let id = await TranscriptionJobs.shared.importFile(URL(fileURLWithPath: argument), modelContext: modelContext) else {
+                        throw E2EError("import failed")
+                    }
+                    sessionManager.openMeeting(id)
+                    return id.uuidString
+                }
                 #endif
                 search.attach(to: modelContext.container)
                 mouseNavigation.start(back: goBack, forward: goForward)

@@ -48,6 +48,7 @@ final class LiveTranscriptionService {
     private var localeReserved = false
     private var isStartingSystemChannel = false
     private var whisperRuntime: WhisperRuntime?
+    private var language = TranscriptionLanguage.system
 
     /// Set when the selected engine couldn't be used and this meeting fell back to Apple Speech.
     private(set) var fallbackNotice: String?
@@ -56,12 +57,15 @@ final class LiveTranscriptionService {
     var onFinalResult: ((String, Speaker, Date?) -> Void)?
     var onSystemChannelError: ((Error) -> Void)?
 
-    func prepare() async throws {
+    /// - Parameter language: a `TranscriptionLanguage` setting, the meeting's or the app's.
+    func prepare(language: String) async throws {
         fallbackNotice = nil
+        self.language = language
+        transcriptionLocale = nil
 
         if AppSettings.transcriptionEngine == .whisper {
             do {
-                whisperRuntime = try await WhisperModelStore.shared.loadRuntime(for: AppSettings.whisperModel)
+                whisperRuntime = try await WhisperModelStore.shared.loadRuntime(for: AppSettings.whisperModel, language: language)
                 return
             } catch {
                 // A meeting is time-critical: keep transcribing rather than failing to start.
@@ -73,7 +77,7 @@ final class LiveTranscriptionService {
             throw AppleSpeechError.notAuthorized
         }
 
-        let locale = try await AppleSpeechChannel.resolveLocale()
+        let locale = try await AppleSpeechChannel.resolveLocale(preferred: TranscriptionLanguage.locale(for: language))
         transcriptionLocale = locale
         try await AppleSpeechChannel.prepareAssets(for: locale)
     }
@@ -145,7 +149,7 @@ final class LiveTranscriptionService {
         if let transcriptionLocale {
             return transcriptionLocale
         }
-        let locale = try await AppleSpeechChannel.resolveLocale()
+        let locale = try await AppleSpeechChannel.resolveLocale(preferred: TranscriptionLanguage.locale(for: language))
         transcriptionLocale = locale
         return locale
     }

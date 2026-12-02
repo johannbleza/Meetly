@@ -375,7 +375,7 @@ final class SessionManager {
         overlayPresentation = .expanded
 
         do {
-            try await transcriptionService.prepare()
+            try await transcriptionService.prepare(language: session.transcriptionLanguage ?? AppSettings.transcriptionLanguage)
             try await transcriptionService.start()
 
             transcriptionService.onPartialResult = { [weak self] text, speaker in

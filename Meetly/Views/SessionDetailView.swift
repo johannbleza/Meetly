@@ -48,6 +48,7 @@ struct SessionDetailView: View {
     @State private var deletedSegmentIDs: Set<PersistentIdentifier> = []
     @State private var transcriptEditSession = UUID()
     @State private var audioPlayer = MeetingAudioPlayer()
+    @State private var isRetranscribing = false
     @FocusState private var isSearchFocused: Bool
 
     private static let columnWidth = AppTheme.pageMaxWidth
@@ -73,6 +74,8 @@ struct SessionDetailView: View {
                         .mask(alignment: .bottom) {
                             Rectangle().frame(height: hero.map { $0.tabBlockHeight - $0.summaryShift * (1 - $0.progress) })
                         }
+                        .offset(y: heroBodyOffset)
+                    TranscriptionJobBanner(sessionID: session.id)
                         .offset(y: heroBodyOffset)
                     // Each tab slides across instead of crossfading over the last one. Applied
                     // to the tab's views one by one (a Group), so the transcript stays lazy.
@@ -100,6 +103,9 @@ struct SessionDetailView: View {
             }
         }
         .overlay(alignment: .bottom) { askBar }
+        .sheet(isPresented: $isRetranscribing) {
+            RetranscribeSheet(session: session)
+        }
         // Files, folders and images dropped anywhere on the page are attached to the meeting.
         .onDrop(of: DroppedAttachments.acceptedTypes, isTargeted: $isDropTargeted) { providers in
             Task {
@@ -129,6 +135,12 @@ struct SessionDetailView: View {
             isSearchFocused = false
             didCopyTranscript = false
             loadTranscriptRows()
+        }
+        .onChange(of: TranscriptionJobs.shared.jobs[session.id] == nil) { _, finished in
+            // A re-transcribed or imported meeting has new lines (and, imported, new audio).
+            guard finished else { return }
+            loadTranscriptRows()
+            Task { await audioPlayer.load(sessionID: session.id, force: true) }
         }
         .task(id: AudioLoadKey(sessionID: session.id, endedAt: session.endedAt, isInUse: isInUse)) {
             // Reloaded when a continued meeting stops, with its new stretch.
@@ -209,6 +221,7 @@ struct SessionDetailView: View {
         MeetingShareButton(
             session: session,
             onRename: { isEditingTitle = true },
+            onRetranscribe: canRetranscribe ? { isRetranscribing = true } : nil,
             onExport: onExport,
             onArchive: onArchive,
             onUnarchive: onUnarchive,
@@ -425,7 +438,7 @@ struct SessionDetailView: View {
         }
     }
 
-    private var isMeetingInUse: Bool { isInUse }
+    private var isMeetingInUse: Bool { isInUse || TranscriptionJobs.shared.jobs[session.id] != nil }
 
     /// The line whose stretch of the recording is playing: the last one that started before now.
     private func currentPlayingRowID(in rows: [TranscriptRowModel]) -> PersistentIdentifier? {
@@ -508,6 +521,10 @@ struct SessionDetailView: View {
     }
 
     /// On the Transcript tab, or wherever playback was left going.
+    private var canRetranscribe: Bool {
+        audioPlayer.hasAudio && !isInUse && TranscriptionJobs.shared.jobs[session.id] == nil
+    }
+
     private var showsAudioBar: Bool {
         audioPlayer.hasAudio && !isInUse && (selectedTab == .transcript || audioPlayer.isPlaying)
     }
@@ -698,6 +715,8 @@ private struct MeetingShareButton: View {
     @Environment(\.modelContext) private var modelContext
     let session: MeetingSession
     var onRename: (() -> Void)?
+    /// Nil when there's no saved audio, or it's recording or already transcribing.
+    var onRetranscribe: (() -> Void)?
     var onExport: (() -> Void)?
     var onArchive: (() -> Void)?
     var onUnarchive: (() -> Void)?
@@ -734,8 +753,10 @@ private struct MeetingShareButton: View {
             Menu {
                 if let onRename {
                     Button("Rename…", action: onRename)
-                    Divider()
                 }
+                Button("Re-transcribe…") { onRetranscribe?() }
+                    .disabled(onRetranscribe == nil)
+                Divider()
                 Button("Copy Summary") {
                     MeetingMarkdownExporter.copyToPasteboard(MeetingMarkdownExporter.summaryMarkdown(for: session))
                 }

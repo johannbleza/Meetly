@@ -133,6 +133,13 @@ enum AppSettings {
         set { defaults.set(newValue, forKey: "autoStopWhenCallEnds") }
     }
 
+    /// The language meetings are transcribed in (`TranscriptionLanguage`). A meeting can
+    /// override it (`MeetingSession.transcriptionLanguage`).
+    static var transcriptionLanguage: String {
+        get { defaults.string(forKey: "transcriptionLanguage") ?? TranscriptionLanguage.system }
+        set { defaults.set(newValue, forKey: "transcriptionLanguage") }
+    }
+
     /// Keep each meeting's audio on this Mac, for playing it back from the transcript.
     /// On by default; it never leaves the Mac.
     static var saveMeetingAudio: Bool {

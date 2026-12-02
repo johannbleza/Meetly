@@ -70,7 +70,7 @@ final class WhisperModelStore {
                 installPhase = .optimizing
                 // The first load compiles the model for this Mac and caches the tokenizer,
                 // so later meetings start quickly and work offline.
-                let runtime = try await WhisperRuntime(modelFolder: folder, tokenizerFolder: Self.storageFolder)
+                let runtime = try await WhisperRuntime(modelFolder: folder, tokenizerFolder: Self.storageFolder, language: "en")
                 await runtime.unload()
                 setInstalledFolder(folder.path, for: model)
             } catch is CancellationError {
@@ -95,11 +95,15 @@ final class WhisperModelStore {
     }
 
     /// Loads an installed model. Never downloads, so it can't stall a meeting's start.
-    func loadRuntime(for model: WhisperModel) async throws -> WhisperRuntime {
+    func loadRuntime(for model: WhisperModel, language: String) async throws -> WhisperRuntime {
         guard let folder = installedFolder(for: model) else {
             throw WhisperModelError.notInstalled(model)
         }
-        return try await WhisperRuntime(modelFolder: folder, tokenizerFolder: Self.storageFolder)
+        return try await WhisperRuntime(
+            modelFolder: folder,
+            tokenizerFolder: Self.storageFolder,
+            language: TranscriptionLanguage.whisperLanguage(for: language)
+        )
     }
 
     private func downloadModel(_ model: WhisperModel) async throws -> URL {

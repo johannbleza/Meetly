@@ -106,6 +106,13 @@ final class E2EDriver {
         case "mute":
             sessionManager.setMicrophoneMuted(argument != "off")
             return nil
+        case "waitJobs":
+            // Waits for re-transcribing and imports to finish; returns failures, if any.
+            while TranscriptionJobs.shared.isRunningAny {
+                try await Task.sleep(for: .milliseconds(200))
+            }
+            let failures = TranscriptionJobs.shared.failures.values.joined(separator: " | ")
+            return failures.isEmpty ? "ok" : failures
         case "state":
             return "\(sessionManager.state)"
         case "quit":

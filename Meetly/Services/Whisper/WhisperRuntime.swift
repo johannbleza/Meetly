@@ -8,7 +8,8 @@ actor WhisperRuntime {
     private let options: DecodingOptions
     private var lastDecode: Task<Void, Never>?
 
-    init(modelFolder: URL, tokenizerFolder: URL, locale: Locale = .current) async throws {
+    /// - Parameter language: the language to decode in, or nil to detect it.
+    init(modelFolder: URL, tokenizerFolder: URL, language: String?) async throws {
         pipe = try await WhisperKit(WhisperKitConfig(
             modelFolder: modelFolder.path,
             tokenizerFolder: tokenizerFolder,
@@ -16,7 +17,15 @@ actor WhisperRuntime {
             load: true,
             download: false
         ))
-        options = Self.decodingOptions(for: locale)
+        options = Self.decodingOptions(language: language)
+    }
+
+    /// Decodes a whole recording's utterance, where accuracy matters more than keeping up.
+    func transcribeOffline(_ samples: [Float]) async throws -> String {
+        var options = options
+        options.temperatureFallbackCount = 3
+        let results = try await pipe.transcribe(audioArray: samples, decodeOptions: options)
+        return Self.cleanedText(results.map(\.text).joined(separator: " "))
     }
 
     func transcribe(_ samples: [Float]) async throws -> String {
@@ -38,15 +47,14 @@ actor WhisperRuntime {
         await pipe.unloadModels()
     }
 
-    private static func decodingOptions(for locale: Locale) -> DecodingOptions {
-        // Pin the language when Whisper knows it: detecting per utterance flips languages on short clips.
-        let code = locale.language.languageCode?.identifier
-        let language = code.flatMap { Constants.languageCodes.contains($0) ? $0 : nil }
-        return DecodingOptions(
+    private static func decodingOptions(language: String?) -> DecodingOptions {
+        // Pinned unless the user chose detection: detecting per utterance can flip languages on short clips.
+        DecodingOptions(
             language: language,
             // Fewer retries than the default of 5, to keep up with live audio.
             temperatureFallbackCount: 1,
             usePrefillPrompt: language != nil,
+            detectLanguage: language == nil,
             skipSpecialTokens: true,
             withoutTimestamps: true
         )
