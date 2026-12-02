@@ -108,6 +108,11 @@ struct TranslateMenu: View {
             DetailPillLabel(title: title, systemImage: "translate", isSubtle: true, isHovered: false)
                 // A menu's label is drawn once; a new title needs a new label.
                 .id(title)
+                // Not selectable text (the meeting page makes its text selectable): a
+                // selectable label replaced as its menu closed (Remove or hide the translation)
+                // left the window spinning forever in AppKit's selection tracking on the next
+                // click on any text.
+                .textSelection(.disabled)
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
