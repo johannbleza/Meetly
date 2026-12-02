@@ -21,7 +21,7 @@ struct MenuBarContentView: View {
         .onAppear {
             sessionManager.configure(modelContext: modelContext)
             OverlayPanelController.shared.configure(sessionManager: sessionManager)
-            OverlayKeyboardShortcutController.shared.configure(sessionManager: sessionManager)
+            GlobalHotKeys.shared.configure(sessionManager: sessionManager)
         }
     }
 
@@ -222,7 +222,8 @@ struct MenuBarContentView: View {
 
     private var overlayToggleTitle: String {
         let action = sessionManager.isOverlayVisible ? "Hide Overlay" : "Show Overlay"
-        return "\(action)\t⌘\\"
+        guard let combo = GlobalHotKeys.shared.combo(for: .toggleOverlay) else { return action }
+        return "\(action)\t\(combo.displayString)"
     }
 
     private var quitButton: some View {

@@ -150,7 +150,7 @@ final class OverlayPanelController: NotchPanelControllerDelegate {
     func configure(sessionManager: SessionManager) {
         self.sessionManager = sessionManager
         notch.configure(sessionManager: sessionManager)
-        OverlayKeyboardShortcutController.shared.configure(sessionManager: sessionManager)
+        GlobalHotKeys.shared.configure(sessionManager: sessionManager)
         rebuildPanelIfNeeded()
         #if DEBUG
         NotchDemoDriver.shared.startIfRequested(sessionManager: sessionManager)

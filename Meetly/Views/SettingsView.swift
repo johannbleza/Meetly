@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import EventKit
 import ServiceManagement
 import SwiftUI
@@ -704,8 +705,12 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var shortcutsPage: some View {
+        SettingsSection("Global", footer: "These work in any app. Click a shortcut to record a new one; press Delete to clear it, Esc to keep the old one.") {
+            ForEach(HotKeyAction.allCases) { action in
+                HotKeyRecorderRow(action: action)
+            }
+        }
         shortcutSection("During a call", [
-            ("Show or hide the overlay (works in any app)", ["⌘", "\\"]),
             ("Paste an image into a question", ["⌘", "V"]),
         ])
         shortcutSection("Main window", [
@@ -903,6 +908,103 @@ private struct SettingsFootnote: View {
             .foregroundStyle(color)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.leading, 2)
+    }
+}
+
+/// A global hot key: shows its keys, and records new ones when clicked.
+private struct HotKeyRecorderRow: View {
+    let action: HotKeyAction
+    @State private var isRecording = false
+    @State private var monitor: Any?
+    private var hotKeys: GlobalHotKeys { .shared }
+
+    var body: some View {
+        let _ = hotKeys.revision
+        let combo = hotKeys.combo(for: action)
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(action.title)
+                    .font(.system(size: 13))
+                    .foregroundStyle(AppTheme.textPrimary)
+                if hotKeys.conflicts.contains(action), combo != nil {
+                    Text("Another app is using this shortcut. Record a different one.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(AppTheme.danger)
+                }
+            }
+            Spacer(minLength: 12)
+            if combo != nil, !isRecording, combo != action.defaultCombo || action.defaultCombo == nil {
+                Button {
+                    hotKeys.set(action.defaultCombo, for: action)
+                } label: {
+                    Image(systemName: action.defaultCombo == nil ? "xmark.circle.fill" : "arrow.uturn.backward.circle.fill")
+                        .foregroundStyle(AppTheme.textSecondary)
+                }
+                .buttonStyle(.plain)
+                .clickableCursor()
+                .help(action.defaultCombo == nil ? "Clear" : "Back to \(action.defaultCombo!.displayString)")
+            }
+            Button(action: toggleRecording) {
+                Group {
+                    if isRecording {
+                        Text("Type a shortcut…")
+                            .foregroundStyle(AppTheme.accent)
+                    } else if let combo {
+                        Text(combo.symbols.joined(separator: " "))
+                            .foregroundStyle(AppTheme.textPrimary)
+                    } else {
+                        Text("Record Shortcut")
+                            .foregroundStyle(AppTheme.textSecondary)
+                    }
+                }
+                .font(.system(size: 12, weight: .medium))
+                .frame(minWidth: 120, minHeight: 24)
+                .padding(.horizontal, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .stroke(isRecording ? AppTheme.accent : AppTheme.border, lineWidth: 1)
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .clickableCursor()
+            .accessibilityLabel("\(action.title) shortcut")
+            .accessibilityValue(combo?.displayString ?? "None")
+        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 42)
+        .onDisappear { stopRecording() }
+    }
+
+    private func toggleRecording() {
+        isRecording ? stopRecording() : startRecording()
+    }
+
+    private func startRecording() {
+        isRecording = true
+        hotKeys.suspend(true)
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            switch Int(event.keyCode) {
+            case kVK_Escape where event.modifierFlags.intersection([.command, .option, .control]).isEmpty:
+                stopRecording()
+            case kVK_Delete where event.modifierFlags.intersection([.command, .option, .control]).isEmpty:
+                stopRecording()
+                hotKeys.set(nil, for: action)
+            default:
+                guard let combo = HotKeyCombo(event: event) else { NSSound.beep(); return nil }
+                stopRecording()
+                hotKeys.set(combo, for: action)
+            }
+            return nil
+        }
+    }
+
+    private func stopRecording() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        guard isRecording else { return }
+        isRecording = false
+        hotKeys.suspend(false)
     }
 }
 
