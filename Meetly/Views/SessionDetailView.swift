@@ -317,7 +317,7 @@ struct SessionDetailView: View {
                     // page. Two copies of the text never line up exactly, so only one is shown.
                     .opacity(hero == nil ? 1 : 0)
             }
-        } else if !isSearching {
+        } else if !isSearching, TranscriptionJobs.shared.jobs[session.id] == nil {
             EmptySummaryCard(controller: summaryController)
         }
 

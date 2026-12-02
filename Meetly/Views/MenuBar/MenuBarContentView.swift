@@ -43,6 +43,12 @@ struct MenuBarContentView: View {
             Label(overlayToggleTitle, systemImage: sessionManager.isOverlayVisible ? "eye.slash" : "eye")
         }
 
+        Button {
+            RecordingImporter.chooseAndImport(modelContext: modelContext, sessionManager: sessionManager)
+        } label: {
+            Label("Import Recording…", systemImage: "square.and.arrow.down")
+        }
+
         Divider()
 
         windowToggleItem

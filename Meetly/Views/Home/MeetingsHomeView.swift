@@ -1,5 +1,6 @@
 import SwiftData
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum MeetingListFilter: String, Hashable {
     case meetings, archived
@@ -44,6 +45,7 @@ struct MeetingsHomeView: View {
     /// the trailing edge) or left.
     @State private var layoutForward = true
     @State private var showDeleteAllConfirmation = false
+    @State private var isImportTargeted = false
 
     private static let columnWidth = AppTheme.pageMaxWidth
     /// Meetings rendered eagerly at the top of the list (whole day groups until this many). The
@@ -68,11 +70,42 @@ struct MeetingsHomeView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // See-through while the meeting page is underneath: the band and the curtain cover it.
         .background { AppTheme.bgPrimary.opacity(hero == nil ? 1 : 0) }
+        // Audio and video files dropped on the list become meetings.
+        .onDrop(of: [.fileURL], isTargeted: $isImportTargeted) { providers in
+            Task {
+                var urls: [URL] = []
+                for provider in providers {
+                    if let url = try? await provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier) as? Data,
+                       let fileURL = URL(dataRepresentation: url, relativeTo: nil),
+                       RecordingImporter.isImportable(fileURL) {
+                        urls.append(fileURL)
+                    }
+                }
+                RecordingImporter.importFiles(urls, modelContext: modelContext, sessionManager: sessionManager)
+            }
+            return true
+        }
+        .overlay {
+            if isImportTargeted {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(AppTheme.accent, style: StrokeStyle(lineWidth: 2, dash: [6, 5]))
+                    .padding(10)
+                    .overlay(alignment: .bottom) {
+                        Label("Drop audio or video to import it as a meeting", systemImage: "square.and.arrow.down")
+                            .font(.system(size: 13, weight: .medium))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(Capsule().fill(AppTheme.bgSidebar))
+                            .padding(.bottom, 28)
+                    }
+                    .allowsHitTesting(false)
+            }
+        }
         .alert("Delete all archived meetings?", isPresented: $showDeleteAllConfirmation) {
             Button("Cancel", role: .cancel) {}
             Button("Delete All", role: .destructive, action: deleteAllArchived)
         } message: {
-            Text("This permanently removes every archived meeting and cannot be undone.")
+            Text("This permanently removes every archived meeting and its saved audio, and cannot be undone.")
         }
     }
 

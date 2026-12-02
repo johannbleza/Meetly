@@ -65,7 +65,9 @@ struct MeetlyApp: App {
         .defaultSize(width: 1100, height: 720)
         .commands {
             // Meets has one main window: no File ▸ New Window (⌘N).
-            CommandGroup(replacing: .newItem) {}
+            CommandGroup(replacing: .newItem) {
+                ImportRecordingCommand(sessionManager: sessionManager, container: sharedModelContainer)
+            }
             CommandGroup(replacing: .appSettings) {
                 SettingsMenuCommand()
             }
