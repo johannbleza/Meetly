@@ -79,7 +79,7 @@ struct CLIAgentClient {
         let response = try await agent.respond(to: CLIAgent.Request(
             prompt: """
             Summarize this meeting transcript. Return only a JSON object with keys:
-            title, summary, keyPoints (array of strings), actionItems (array of strings).
+            title, summary, keyPoints (array of strings), \(ActionItemOutput.promptSpec).
 
             Transcript:
             \(transcript)
@@ -93,11 +93,11 @@ struct CLIAgentClient {
         return try decodeJSON(SummaryOutput.self, from: response)
     }
 
-    func generateActionItems(from context: String) async throws -> [String] {
+    func generateActionItems(from context: String) async throws -> [ActionItemOutput] {
         let response = try await agent.respond(to: CLIAgent.Request(
             prompt: """
             Extract concrete action items and follow-up tasks from this meeting content. \
-            Return only a JSON object with key actionItems (array of strings). \
+            Return only a JSON object with key \(ActionItemOutput.promptSpec). \
             Each item should be a clear, actionable task.
 
             Meeting content:

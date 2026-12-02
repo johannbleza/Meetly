@@ -84,7 +84,7 @@ enum AppleNotesExporter {
             }
             if !summary.sortedActionItems.isEmpty {
                 parts.append("<h2>Action Items</h2><ul>" + summary.sortedActionItems.map {
-                    "<li>\($0.isCompleted ? "☑" : "☐") \(esc($0.text))</li>"
+                    "<li>\($0.isCompleted ? "☑" : "☐") \(esc($0.textWithAssignment))</li>"
                 }.joined() + "</ul>")
             }
             if !summary.keyPoints.isEmpty {

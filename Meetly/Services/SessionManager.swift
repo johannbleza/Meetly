@@ -1401,9 +1401,8 @@ final class SessionManager {
     private func generateSummary(for session: MeetingSession) async {
         guard let modelContext else { return }
 
-        let transcript = MeetingContextBuilder.transcriptText(for: session)
-
-        guard !transcript.isEmpty else { return }
+        guard !MeetingContextBuilder.transcriptText(for: session).isEmpty else { return }
+        let transcript = MeetingContextBuilder.summaryInput(for: session)
 
         do {
             let output = try await aiService.generateSummary(from: transcript)
@@ -1418,8 +1417,10 @@ final class SessionManager {
                 keyPoints: output.keyPoints,
                 session: session
             )
-            summary.actionItems = output.actionItems.enumerated().map { index, text in
-                ActionItem(text: text, sortOrder: index, summary: summary)
+            summary.actionItems = output.actionItems.enumerated().map { index, output in
+                let item = ActionItem(text: output.task, sortOrder: index, summary: summary)
+                item.apply(output)
+                return item
             }
             for item in summary.actionItems {
                 modelContext.insert(item)

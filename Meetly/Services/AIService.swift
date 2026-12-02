@@ -142,7 +142,7 @@ final class AIService {
         }
     }
 
-    func generateActionItems(from context: String) async throws -> [String] {
+    func generateActionItems(from context: String) async throws -> [ActionItemOutput] {
         try await withFallback(try availableBackends()) { backend in
             switch backend {
             case .agent(let agent):

@@ -2,7 +2,7 @@ import Foundation
 
 enum MeetingContextBuilder {
     static func context(for session: MeetingSession) -> String {
-        var parts: [String] = []
+        var parts = [meetingDateLine(for: session)]
 
         // From the user's own calendar, not from the call.
         if !session.attendees.isEmpty {
@@ -17,7 +17,7 @@ enum MeetingContextBuilder {
             if !summary.sortedActionItems.isEmpty {
                 summaryBlock += "\n\nAction items:\n" + summary.sortedActionItems.map { item in
                     let marker = item.isCompleted ? "[done]" : "[pending]"
-                    return "- \(marker) \(item.text)"
+                    return "- \(marker) \(item.textWithAssignment)"
                 }.joined(separator: "\n")
             }
             parts.append(summaryBlock)
@@ -29,6 +29,20 @@ enum MeetingContextBuilder {
         }
 
         return parts.joined(separator: "\n\n")
+    }
+
+    /// What a summary is written from: when the meeting was (so "by Friday" can become a date),
+    /// who was invited, then the transcript.
+    static func summaryInput(for session: MeetingSession) -> String {
+        var header = [meetingDateLine(for: session)]
+        if !session.attendees.isEmpty {
+            header.append("Invited (from the calendar): " + session.attendees.joined(separator: ", "))
+        }
+        return header.joined(separator: "\n") + "\n\n" + transcriptText(for: session)
+    }
+
+    static func meetingDateLine(for session: MeetingSession) -> String {
+        "Meeting date: " + session.startedAt.formatted(.dateTime.weekday(.wide).year().month(.wide).day())
     }
 
     static func transcriptText(for session: MeetingSession) -> String {

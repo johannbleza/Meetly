@@ -38,7 +38,10 @@ enum RemindersExporter {
             let reminder = EKReminder(eventStore: store)
             reminder.calendar = list
             reminder.title = item.text
-            reminder.notes = note
+            reminder.notes = item.owner.map { "\(note)\nOwner: \($0)" } ?? note
+            if let due = item.dueDate {
+                reminder.dueDateComponents = Calendar.current.dateComponents([.year, .month, .day], from: due)
+            }
             try store.save(reminder, commit: false)
             item.reminderID = reminder.calendarItemIdentifier
         }

@@ -4,5 +4,5 @@ struct SummaryOutput: Codable {
     let title: String
     let summary: String
     let keyPoints: [String]
-    let actionItems: [String]
+    let actionItems: [ActionItemOutput]
 }

@@ -80,7 +80,7 @@ enum MeetingMarkdownExporter {
             lines += ["", "## Action Items", ""]
             for item in summary.sortedActionItems {
                 let checkbox = item.isCompleted ? "[x]" : "[ ]"
-                lines.append("- \(checkbox) \(item.text)")
+                lines.append("- \(checkbox) \(item.textWithAssignment)")
             }
         }
 

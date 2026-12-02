@@ -80,10 +80,11 @@ final class ActionItemsController {
             }
 
             let startOrder = replacingExisting ? 0 : summary.actionItems.count
-            for (offset, text) in items.enumerated() {
-                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            for (offset, output) in items.enumerated() {
+                let trimmed = output.task.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else { continue }
                 let item = ActionItem(text: trimmed, sortOrder: startOrder + offset, summary: summary)
+                item.apply(output)
                 summary.actionItems.append(item)
                 modelContext.insert(item)
             }

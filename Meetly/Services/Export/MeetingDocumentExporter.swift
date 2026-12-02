@@ -145,7 +145,7 @@ enum MeetingDocumentExporter {
             if !summary.sortedActionItems.isEmpty {
                 heading("Action Items")
                 for item in summary.sortedActionItems {
-                    add("\(item.isCompleted ? "☑" : "☐")\t\(item.text)", font: body, style: paragraph(after: 3, indent: 18))
+                    add("\(item.isCompleted ? "☑" : "☐")\t\(item.textWithAssignment)", font: body, style: paragraph(after: 3, indent: 18))
                 }
             }
             if !summary.keyPoints.isEmpty {

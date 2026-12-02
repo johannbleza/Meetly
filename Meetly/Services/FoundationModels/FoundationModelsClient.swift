@@ -89,7 +89,7 @@ struct FoundationModelsClient {
         return try await generateSummary(from: trimmed, allowRetry: true)
     }
 
-    func generateActionItems(from context: String) async throws -> [String] {
+    func generateActionItems(from context: String) async throws -> [ActionItemOutput] {
         try ensureAvailable()
         let trimmed = TranscriptTrimmer.trimToCharacterLimit(context)
         let prompt = """

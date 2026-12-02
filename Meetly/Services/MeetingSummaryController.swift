@@ -62,7 +62,7 @@ final class MeetingSummaryController {
             return
         }
 
-        let transcript = MeetingContextBuilder.transcriptText(for: session)
+        let transcript = MeetingContextBuilder.summaryInput(for: session)
         guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             errorMessage = "This meeting has no transcript to summarize."
             return
@@ -101,10 +101,11 @@ final class MeetingSummaryController {
             modelContext.insert(summary)
         }
 
-        summary.actionItems = output.actionItems.enumerated().compactMap { index, text in
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        summary.actionItems = output.actionItems.enumerated().compactMap { index, output in
+            let trimmed = output.task.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return nil }
             let item = ActionItem(text: trimmed, sortOrder: index, summary: summary)
+            item.apply(output)
             modelContext.insert(item)
             return item
         }

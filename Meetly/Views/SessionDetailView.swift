@@ -371,6 +371,7 @@ struct SessionDetailView: View {
                 highlightQuery: keywordQuery,
                 isSearching: isSearching,
                 isEdited: session.summary?.editedAt != nil,
+                ownerCandidates: ownerCandidates,
                 onAddItem: { beginEditingSummary(addingActionItem: true) }
             )
         }
@@ -743,6 +744,20 @@ struct SessionDetailView: View {
         updateTranscriptSearch()
     }
 
+    /// People an action item can be given to: the meeting's named speakers, then those invited.
+    private var ownerCandidates: [String] {
+        var names: [String] = []
+        for key in session.speakerKeys {
+            let name = session.speakerName(for: key)
+            // Unnamed remote speakers ("Speaker 2") aren't anyone to assign to.
+            if key != "me", name == SpeakerNames.defaultName(for: key) { continue }
+            if !names.contains(name) { names.append(name) }
+        }
+        for attendee in session.attendees where !names.contains(attendee) { names.append(attendee) }
+        if names.isEmpty { names.append(SpeakerNames.defaultName(for: "me")) }
+        return names
+    }
+
     private func beginRenamingSpeaker(_ key: String) {
         speakerNameDraft = session.speakerNames[key] ?? ""
         renamingSpeakerKey = key
@@ -1049,6 +1064,7 @@ private struct SessionActionItemsSection: View {
     var highlightQuery: String = ""
     var isSearching: Bool = false
     var isEdited = false
+    var ownerCandidates: [String] = []
     var onAddItem: (() -> Void)?
 
     var body: some View {
@@ -1061,7 +1077,7 @@ private struct SessionActionItemsSection: View {
             } else {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(items, id: \.persistentModelID) { item in
-                        ActionItemRow(item: item, highlightQuery: highlightQuery) {
+                        ActionItemRow(item: item, highlightQuery: highlightQuery, ownerCandidates: ownerCandidates) {
                             controller?.toggleCompletion(for: item)
                         }
                     }
@@ -1240,7 +1256,13 @@ private struct TranscriptRowView: View, Equatable {
 private struct ActionItemRow: View {
     let item: ActionItem
     var highlightQuery: String = ""
+    var ownerCandidates: [String] = []
     let onToggle: () -> Void
+
+    @State private var isPickingDueDate = false
+    @State private var isNamingOwner = false
+    @State private var isHovered = false
+    @State private var ownerDraft = ""
 
     var body: some View {
         // Only the checkbox toggles, so the text stays selectable.
@@ -1257,17 +1279,144 @@ private struct ActionItemRow: View {
             .help(item.isCompleted ? "Mark as not done" : "Mark as done")
             .accessibilityLabel(item.isCompleted ? "Mark as not done" : "Mark as done")
 
-            HighlightedText(
-                text: item.text,
-                query: highlightQuery,
-                font: .system(size: 15),
-                foreground: item.isCompleted ? AppTheme.textSecondary : AppTheme.textPrimary
-            )
-            .strikethrough(item.isCompleted, color: AppTheme.textSecondary)
-            .textSelection(.enabled)
-            .multilineTextAlignment(.leading)
+            VStack(alignment: .leading, spacing: 3) {
+                HighlightedText(
+                    text: item.text,
+                    query: highlightQuery,
+                    font: .system(size: 15),
+                    foreground: item.isCompleted ? AppTheme.textSecondary : AppTheme.textPrimary
+                )
+                .strikethrough(item.isCompleted, color: AppTheme.textSecondary)
+                .textSelection(.enabled)
+                .multilineTextAlignment(.leading)
+                if let assignment = item.assignmentText {
+                    Label(assignment, systemImage: item.isOverdue ? "exclamationmark.circle" : "person.crop.circle")
+                        .font(.system(size: 12))
+                        .foregroundStyle(item.isOverdue ? AppTheme.danger : AppTheme.textSecondary)
+                        .labelStyle(.titleAndIcon)
+                }
+            }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .popover(isPresented: $isPickingDueDate, arrowEdge: .bottom) {
+                DueDatePicker(item: item) { isPickingDueDate = false }
+            }
+
+            // Right-clicking the text gets the text's own menu, so the same items are here too.
+            Menu {
+                assignmentMenu
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(AppTheme.textSecondary)
+                    .frame(width: 24, height: 20)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .opacity(isHovered || isPickingDueDate ? 1 : 0)
+            .clickableCursor()
+            .help("Owner and due date")
+            .accessibilityLabel("Owner and due date")
         }
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
+        .contextMenu { assignmentMenu }
+        .alert("Assign To", isPresented: $isNamingOwner) {
+            TextField("Name", text: $ownerDraft)
+            Button("Assign") { setOwner(ownerDraft) }
+                .keyboardShortcut(.defaultAction)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Who's doing \u{201C}\(item.text)\u{201D}?")
+        }
+    }
+
+    @ViewBuilder
+    private var assignmentMenu: some View {
+            Menu("Assign To") {
+                ForEach(ownerCandidates, id: \.self) { name in
+                    Button {
+                        setOwner(name)
+                    } label: {
+                        if item.owner == name { Label(name, systemImage: "checkmark") } else { Text(name) }
+                    }
+                }
+                Divider()
+                Button("Someone Else…") {
+                    ownerDraft = item.owner ?? ""
+                    isNamingOwner = true
+                }
+                if item.owner != nil {
+                    Button("Nobody") { setOwner(nil) }
+                }
+            }
+            Button(item.dueDate == nil ? "Set Due Date…" : "Change Due Date…") { isPickingDueDate = true }
+            if item.dueDate != nil {
+                Button("Remove Due Date") { setDueDate(nil) }
+            }
+    }
+
+    private func setOwner(_ name: String?) {
+        let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        item.owner = trimmed?.isEmpty == false ? trimmed : nil
+        try? item.modelContext?.save()
+    }
+
+    private func setDueDate(_ date: Date?) {
+        item.dueDate = date.map { Calendar.current.startOfDay(for: $0) }
+        try? item.modelContext?.save()
+    }
+}
+
+/// A calendar to pick an action item's due date, with shortcuts for the usual ones.
+private struct DueDatePicker: View {
+    let item: ActionItem
+    let onDone: () -> Void
+    @State private var date: Date
+
+    init(item: ActionItem, onDone: @escaping () -> Void) {
+        self.item = item
+        self.onDone = onDone
+        _date = State(initialValue: item.dueDate ?? Calendar.current.date(byAdding: .day, value: 1, to: .now) ?? .now)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                shortcut("Today", days: 0)
+                shortcut("Tomorrow", days: 1)
+                shortcut("Next Week", days: 7)
+            }
+            DatePicker("Due", selection: $date, displayedComponents: .date)
+                .datePickerStyle(.graphical)
+                .labelsHidden()
+            HStack {
+                if item.dueDate != nil {
+                    Button("Remove") { save(nil) }
+                }
+                Spacer()
+                Button("Cancel", action: onDone)
+                Button("Set") { save(date) }
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(14)
+        .frame(width: 260)
+    }
+
+    private func shortcut(_ title: String, days: Int) -> some View {
+        Button(title) {
+            save(Calendar.current.date(byAdding: .day, value: days, to: .now))
+        }
+        .controlSize(.small)
+    }
+
+    private func save(_ date: Date?) {
+        item.dueDate = date.map { Calendar.current.startOfDay(for: $0) }
+        try? item.modelContext?.save()
+        onDone()
     }
 }
 
