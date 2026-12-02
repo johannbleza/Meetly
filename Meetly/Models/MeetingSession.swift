@@ -19,6 +19,11 @@ final class MeetingSession {
     /// The names given to this meeting's speakers, JSON `[speaker key: name]` (`speakerNames`).
     /// A string rather than a dictionary so existing stores migrate.
     var speakerNamesJSON: String?
+    /// The calendar event the meeting was recorded during, and its title, if the calendar is on.
+    var calendarEventID: String?
+    var calendarEventTitle: String?
+    /// Who else was invited, from the calendar event: JSON `[String]` (`attendees`).
+    var attendeesJSON: String?
     var isArchived: Bool?
     var archivedAt: Date?
     /// Set while the meeting is pinned to the top of the meetings list.
@@ -68,7 +73,8 @@ final class MeetingSession {
 
     /// A title from the AI, unless the user has named the meeting themselves.
     func applyGeneratedTitle(_ generated: String) {
-        guard titleEditedAt == nil else { return }
+        // The user's title, or the calendar event's, says more than a generated one.
+        guard titleEditedAt == nil, calendarEventTitle == nil else { return }
         let trimmed = generated.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { title = trimmed }
     }
@@ -80,6 +86,24 @@ final class MeetingSession {
         title = trimmed
         titleEditedAt = .now
         try? modelContext?.save()
+    }
+
+    var attendees: [String] {
+        get {
+            guard let data = attendeesJSON?.data(using: .utf8) else { return [] }
+            return (try? JSONDecoder().decode([String].self, from: data)) ?? []
+        }
+        set {
+            attendeesJSON = newValue.isEmpty ? nil : (try? JSONEncoder().encode(newValue)).flatMap { String(data: $0, encoding: .utf8) }
+        }
+    }
+
+    /// Takes the title and attendees of the calendar event it's recorded during.
+    func apply(_ event: CalendarService.Event) {
+        calendarEventID = event.id
+        calendarEventTitle = event.title
+        if titleEditedAt == nil { title = event.title }
+        attendees = event.attendees
     }
 
     var isArchivedValue: Bool {

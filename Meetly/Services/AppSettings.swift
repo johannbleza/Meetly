@@ -140,6 +140,13 @@ enum AppSettings {
         set { defaults.set(newValue, forKey: "transcriptionLanguage") }
     }
 
+    /// Read the Mac's calendars to title meetings, keep attendees and offer upcoming meetings.
+    /// Off until the user turns it on (it asks for calendar access).
+    static var useCalendar: Bool {
+        get { defaults.bool(forKey: "useCalendar") }
+        set { defaults.set(newValue, forKey: "useCalendar") }
+    }
+
     /// The user's name, shown for their own lines instead of "You". Empty means "You".
     static var myName: String {
         get { defaults.string(forKey: "myName") ?? "" }

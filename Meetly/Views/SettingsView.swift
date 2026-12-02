@@ -1,4 +1,5 @@
 import AppKit
+import EventKit
 import ServiceManagement
 import SwiftUI
 
@@ -61,6 +62,7 @@ struct SettingsView: View {
     @State private var whisperModel = AppSettings.whisperModel
     @State private var transcriptionLanguage = AppSettings.transcriptionLanguage
     @State private var myName = AppSettings.myName
+    @State private var useCalendar = AppSettings.useCalendar
     @State private var identifySpeakers = AppSettings.identifySpeakers
     @State private var aiProvider = AppSettings.aiProvider
     @State private var claudeModel = AppSettings.claudeModel
@@ -499,6 +501,29 @@ struct SettingsView: View {
         savedAudioBytes = await Task.detached(priority: .utility) { MeetingAudioLibrary.totalSize() }.value
     }
 
+    private var calendarDenied: Bool {
+        useCalendar && !CalendarService.shared.hasAccess && CalendarService.shared.status != .notDetermined
+    }
+
+    private var calendarSubtitle: String {
+        calendarDenied
+            ? "Meets isn't allowed to read your calendar."
+            : "Names a meeting after the event it's recorded during, lists who was invited, and offers to record when an event is about to start."
+    }
+
+    private func setUseCalendar(_ enabled: Bool) {
+        useCalendar = enabled
+        AppSettings.useCalendar = enabled
+        let calendar = CalendarService.shared
+        if enabled {
+            Task {
+                if await calendar.requestAccess() { calendar.start() }
+            }
+        } else {
+            calendar.stop()
+        }
+    }
+
     private var languageSubtitle: String {
         if transcriptionLanguage == TranscriptionLanguage.detect {
             return transcriptionEngine == .whisper
@@ -526,6 +551,19 @@ struct SettingsView: View {
             ) {
                 Button("Open Settings") {
                     ScreenCapturePermission.openSystemSettings()
+                }
+            }
+        }
+
+        SettingsSection("Calendar", footer: "Read on this Mac through Calendar's accounts. Meets never changes your calendar or sends it anywhere.") {
+            SettingsRow(title: "Use my calendar", subtitle: calendarSubtitle, subtitleColor: calendarDenied ? AppTheme.danger : AppTheme.textSecondary) {
+                settingsSwitch("Use my calendar", isOn: Binding(get: { useCalendar }, set: { setUseCalendar($0) }))
+            }
+            if calendarDenied {
+                SettingsRow(title: "Calendar access", subtitle: "Turn on Meets in Privacy & Security ▸ Calendars.") {
+                    Button("Open Settings") {
+                        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars")!)
+                    }
                 }
             }
         }

@@ -19,9 +19,7 @@ struct OverlayIdlePrompt: View {
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(.white)
                         .lineLimit(2)
-                    Text(detected == nil
-                        ? "Start when you're in your meeting."
-                        : "Record and transcribe this call?")
+                    Text(detected?.promptSubtitle ?? "Start when you're in your meeting.")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.white.opacity(0.55))
                         .lineLimit(1)
@@ -66,7 +64,7 @@ struct OverlayIdlePrompt: View {
     }
 
     private var glyph: some View {
-        Image(systemName: detected == nil ? "waveform" : "phone.fill")
+        Image(systemName: detected == nil ? "waveform" : detected?.startsAt != nil ? "calendar" : "phone.fill")
             .font(.system(size: 13, weight: .semibold))
             .foregroundStyle(.white.opacity(0.85))
             .frame(width: 32, height: 32)

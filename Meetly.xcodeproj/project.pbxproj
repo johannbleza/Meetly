@@ -268,6 +268,7 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_NSAppleEventsUsageDescription = "Meets checks your open browser tabs for a meeting link (Google Meet, Teams, Zoom and others) while your browser is using the microphone. Tab addresses are never saved.";
+				INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription = "Meets reads your calendar on this Mac to name meetings after their event, list who was invited, and remind you when a meeting is about to start. It never changes your calendar.";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Meets needs microphone access to transcribe what you say.";
 				INFOPLIST_KEY_NSScreenCaptureUsageDescription = "Meets captures meeting audio from other participants.";
@@ -308,6 +309,7 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_NSAppleEventsUsageDescription = "Meets checks your open browser tabs for a meeting link (Google Meet, Teams, Zoom and others) while your browser is using the microphone. Tab addresses are never saved.";
+				INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription = "Meets reads your calendar on this Mac to name meetings after their event, list who was invited, and remind you when a meeting is about to start. It never changes your calendar.";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Meets needs microphone access to transcribe what you say.";
 				INFOPLIST_KEY_NSScreenCaptureUsageDescription = "Meets captures meeting audio from other participants.";

@@ -115,6 +115,11 @@ final class E2EDriver {
             return failures.isEmpty ? "ok" : failures
         case "state":
             return "\(sessionManager.state)"
+        case "prompt":
+            return sessionManager.detectedMeetingPrompt?.promptTitle ?? "none"
+        case "notNow":
+            sessionManager.dismissDetectedMeeting()
+            return nil
         case "quit":
             NSApplication.shared.terminate(nil)
             return nil

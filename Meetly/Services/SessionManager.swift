@@ -110,6 +110,8 @@ final class SessionManager {
     private var isPickingSystemAudio = false
     /// A call the user declined or stopped recording, so it doesn't prompt again.
     private var suppressedSource: MeetingSource?
+    /// Calendar events answered "not now" or recorded; each is offered once.
+    private var dismissedCalendarEvents: Set<String> = []
     private var overlayShownForPrompt = false
     /// Set while recording into an earlier meeting, so stopping with nothing new can put it back as it was.
     private var continuation: Continuation?
@@ -194,6 +196,7 @@ final class SessionManager {
                 MeetingAudioLibrary.removeOrphans(keeping: sessionIDs)
             }
         }
+        CalendarService.shared.start()
         meetingDetector.onUpdate = { [weak self] in
             self?.reconcileDetection()
         }
@@ -231,7 +234,7 @@ final class SessionManager {
     func hideOverlay() {
         // Hiding the overlay while it's asking counts as answering "not now".
         if let detectedMeetingPrompt {
-            suppressedSource = detectedMeetingPrompt.source
+            suppress(detectedMeetingPrompt.source)
             self.detectedMeetingPrompt = nil
             overlayShownForPrompt = false
         }
@@ -280,7 +283,7 @@ final class SessionManager {
     /// the overlay, that answers a call prompt with "not now".
     func mainWindowLeftNotch() {
         if let detectedMeetingPrompt {
-            suppressedSource = detectedMeetingPrompt.source
+            suppress(detectedMeetingPrompt.source)
             self.detectedMeetingPrompt = nil
         }
         overlayShownForPrompt = false
@@ -364,6 +367,10 @@ final class SessionManager {
         } else {
             session = MeetingSession()
             session.isArchived = false
+            if let event = CalendarService.shared.currentEvent() {
+                session.apply(event)
+                dismissedCalendarEvents.insert(event.id)
+            }
             modelContext.insert(session)
             continuation = nil
         }
@@ -706,9 +713,24 @@ final class SessionManager {
 
     // MARK: - Meeting detection
 
+    /// "Not now" for a prompt: an app until it lets go of the mic, a calendar event for good.
+    private func suppress(_ source: MeetingSource) {
+        if case .calendar(let eventID) = source {
+            dismissedCalendarEvents.insert(eventID)
+        } else {
+            suppressedSource = source
+        }
+    }
+
+    /// The calendar event to offer while idle, unless it was already answered.
+    private var calendarPrompt: DetectedMeeting? {
+        guard let event = CalendarService.shared.eventToPrompt(), !dismissedCalendarEvents.contains(event.id) else { return nil }
+        return DetectedMeeting(source: .calendar(eventID: event.id), name: event.title, isConfirmedMeeting: true, startsAt: event.start)
+    }
+
     func dismissDetectedMeeting() {
         guard let detectedMeetingPrompt else { return }
-        suppressedSource = detectedMeetingPrompt.source
+        suppress(detectedMeetingPrompt.source)
         self.detectedMeetingPrompt = nil
         hideOverlayIfOpenedForPrompt()
     }
@@ -737,6 +759,8 @@ final class SessionManager {
 
             if let activeMeeting, AppSettings.detectMeetings, activeMeeting.source != suppressedSource {
                 showDetectedMeetingPrompt(activeMeeting)
+            } else if let calendarPrompt {
+                showDetectedMeetingPrompt(calendarPrompt)
             } else {
                 clearDetectedMeetingPrompt()
                 hideOverlayIfOpenedForPrompt()

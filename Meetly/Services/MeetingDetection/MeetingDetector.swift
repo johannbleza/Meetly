@@ -10,6 +10,8 @@ nonisolated enum MeetingSource: Hashable, Sendable {
     case browser(MeetingBrowser)
     /// Any other app holding the mic. Meetly can't tell if it's a call, so it asks.
     case otherApp(bundleID: String)
+    /// A calendar event starting about now (`CalendarService`); not a process at all.
+    case calendar(eventID: String)
 
     /// Sources checked on every poll, in priority order. Other apps are added as they use the mic.
     static let known: [MeetingSource] = MeetingApp.all.map { .app($0) } + MeetingBrowser.allCases.map { .browser($0) }
@@ -19,6 +21,7 @@ nonisolated enum MeetingSource: Hashable, Sendable {
         case .app(let app): app.ownsAudioProcess(bundleID: bundleID)
         case .browser(let browser): browser.ownsAudioProcess(bundleID: bundleID)
         case .otherApp(let appBundleID): bundleID.matchesBundleID(appBundleID)
+        case .calendar: false
         }
     }
 
@@ -27,6 +30,7 @@ nonisolated enum MeetingSource: Hashable, Sendable {
         case .app(let app): app.name
         case .browser(let browser): browser.name
         case .otherApp(let bundleID): bundleID
+        case .calendar(let eventID): "calendar \(eventID)"
         }
     }
 }
@@ -37,9 +41,21 @@ struct DetectedMeeting: Equatable {
     /// False when Meetly only knows the app is using the mic: an unknown app, a browser with
     /// no meeting tab, or a browser whose tabs Meetly isn't allowed to read.
     let isConfirmedMeeting: Bool
+    /// For a calendar event: when it starts.
+    var startsAt: Date? = nil
 
     var promptTitle: String {
-        isConfirmedMeeting ? "\(name) detected" : "\(name) is using your microphone"
+        if let startsAt {
+            return startsAt > .now
+                ? "\(name) at \(startsAt.formatted(date: .omitted, time: .shortened))"
+                : "\(name) is under way"
+        }
+        return isConfirmedMeeting ? "\(name) detected" : "\(name) is using your microphone"
+    }
+
+    var promptSubtitle: String {
+        guard let startsAt else { return "Record and transcribe this call?" }
+        return startsAt > .now ? "Coming up on your calendar." : "On your calendar now."
     }
 }
 
@@ -160,6 +176,8 @@ final class MeetingDetector {
             case .otherApp(let bundleID):
                 let name = otherAppNames[bundleID] ?? bundleID
                 state.meeting = DetectedMeeting(source: source, name: name, isConfirmedMeeting: false)
+            case .calendar:
+                break
             case .browser(let browser):
                 if shouldProbe(state, now: now) {
                     state.isProbing = true

@@ -206,6 +206,10 @@ struct SessionDetailView: View {
             }
             EditableMeetingTitle(session: session, isEditing: $isEditingTitle)
                 .opacity(hero == nil ? 1 : 0)
+            if !session.attendees.isEmpty {
+                AttendeesLine(attendees: session.attendees)
+                    .opacity(hero == nil ? 1 : 0)
+            }
         }
     }
 
@@ -1083,6 +1087,29 @@ private struct SessionActionItemsSection: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// "With Ann, Bob and 3 others", from the calendar event; all of them on hover.
+private struct AttendeesLine: View {
+    let attendees: [String]
+
+    var body: some View {
+        Label {
+            Text(summary)
+                .lineLimit(1)
+        } icon: {
+            Image(systemName: "person.2")
+        }
+        .font(.system(size: 13))
+        .foregroundStyle(AppTheme.textSecondary)
+        .help(attendees.joined(separator: "\n"))
+    }
+
+    private var summary: String {
+        let shown = attendees.prefix(3).joined(separator: ", ")
+        let rest = attendees.count - 3
+        return rest > 0 ? "With \(shown) and \(rest) other\(rest == 1 ? "" : "s")" : "With \(shown)"
     }
 }
 

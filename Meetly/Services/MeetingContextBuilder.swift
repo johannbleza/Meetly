@@ -4,6 +4,11 @@ enum MeetingContextBuilder {
     static func context(for session: MeetingSession) -> String {
         var parts: [String] = []
 
+        // From the user's own calendar, not from the call.
+        if !session.attendees.isEmpty {
+            parts.append("Invited (from the calendar): " + session.attendees.joined(separator: ", "))
+        }
+
         if let summary = session.summary {
             var summaryBlock = "Meeting summary:\n\(summary.summaryText)"
             if !summary.keyPoints.isEmpty {
