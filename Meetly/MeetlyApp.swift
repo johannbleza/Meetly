@@ -83,6 +83,7 @@ struct MeetlyApp: App {
 
         Window("Settings", id: SettingsWindow.id) {
             SettingsView()
+                .modelContainer(sharedModelContainer)
                 .frame(minWidth: 820, minHeight: 560)
                 .preferredColorScheme(appTheme.colorScheme)
                 .background(SettingsWindowReader())
@@ -107,6 +108,7 @@ struct MeetlyApp: App {
                 .task {
                     OverlayPanelController.shared.configure(sessionManager: sessionManager)
                     sessionManager.configure(modelContext: sharedModelContainer.mainContext)
+                    MeetingRetention.start(context: sharedModelContainer.mainContext, sessionManager: sessionManager)
                     MeetingSpotlightIndex.shared.configure(context: sharedModelContainer.mainContext) { [sessionManager] in
                         sessionManager.state != .idle
                     }

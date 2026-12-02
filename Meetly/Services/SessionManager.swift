@@ -92,6 +92,9 @@ final class SessionManager {
     private let meetingDetector = MeetingDetector()
 
     private var modelContext: ModelContext?
+    #if DEBUG
+    var debugModelContext: ModelContext? { modelContext }
+    #endif
     private var partialMessageIDs: [Speaker: UUID] = [:]
     private var micBleedFilter = MicBleedFilter()
     private var heldMicFinals: [HeldMicFinal] = []

@@ -2,6 +2,7 @@ import AppKit
 import Carbon.HIToolbox
 import EventKit
 import ServiceManagement
+import SwiftData
 import SwiftUI
 
 /// Opens the Settings window (⌘, the title-bar gear, or the menu bar).
@@ -666,6 +667,8 @@ struct SettingsView: View {
             Text("Transcripts and summaries are kept; only the recordings are removed. This cannot be undone.")
         }
 
+        LibrarySettings()
+
         SettingsSection(
             "Call detection",
             footer: "Meets notices calls by which app is using your microphone, with no calendar access."
@@ -1050,4 +1053,143 @@ private struct ShortcutRow: View {
 #Preview {
     SettingsView()
         .frame(width: 900, height: 640)
+}
+
+/// Back up or export the whole library to a folder, and delete old meetings.
+private struct LibrarySettings: View {
+    @Environment(\.modelContext) private var modelContext
+    @State private var includeAudio = AppSettings.testSafeDefaults.object(forKey: "backupIncludesAudio") as? Bool ?? true
+    @State private var isWorking = false
+    @State private var status: String?
+    @State private var lastFolder: URL?
+    @State private var failure: String?
+    @State private var retentionDays = MeetingRetention.days
+    /// A new setting that would delete meetings right away, waiting for the user to confirm.
+    @State private var pendingDays: Int?
+    @State private var pendingCount = 0
+    @State private var retentionStatus: String?
+
+    var body: some View {
+        SettingsSection("Library", footer: "Backups and exports are written only to the folder you choose. Pinned meetings, and the one being recorded, are never deleted for age.") {
+            SettingsRow(
+                title: "Back up all meetings",
+                subtitle: failure ?? status ?? "A copy of the meetings database, a Markdown file per meeting and a README on restoring, in a new folder."
+            ) {
+                HStack(spacing: 8) {
+                    if isWorking { ProgressView().controlSize(.small) }
+                    if let lastFolder, !isWorking {
+                        Button("Show") { NSWorkspace.shared.activateFileViewerSelecting([lastFolder]) }
+                    }
+                    Button("Back Up…") { choose(.backup(includeAudio: includeAudio)) }
+                        .disabled(isWorking)
+                }
+            }
+            SettingsRow(title: "Include saved audio in backups", subtitle: "Recordings can take a lot of space.") {
+                Toggle("Include saved audio in backups", isOn: $includeAudio)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .labelsHidden()
+            }
+            SettingsRow(title: "Export all as Markdown", subtitle: "One file per meeting, readable in any app. Archived meetings go in a subfolder.") {
+                Button("Export…") { choose(.markdown) }
+                    .disabled(isWorking)
+            }
+            SettingsRow(title: "Delete old meetings", subtitle: retentionStatus ?? "Deletes meetings, with their audio, once they're older than this. Checked at launch and every few hours.") {
+                Picker("Delete meetings older than", selection: Binding(get: { retentionDays }, set: changeRetention)) {
+                    Text("Never").tag(0)
+                    Text("30 days").tag(30)
+                    Text("90 days").tag(90)
+                    Text("6 months").tag(182)
+                    Text("1 year").tag(365)
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .fixedSize()
+            }
+        }
+        .onChange(of: includeAudio) { _, value in AppSettings.testSafeDefaults.set(value, forKey: "backupIncludesAudio") }
+        .alert(
+            "Delete \(pendingCount) \(pendingCount == 1 ? "meeting" : "meetings") now?",
+            isPresented: Binding(get: { pendingDays != nil }, set: { if !$0 { pendingDays = nil } })
+        ) {
+            Button("Delete Meetings", role: .destructive) {
+                guard let days = pendingDays else { return }
+                retentionDays = days
+                MeetingRetention.days = days
+                let deleted = MeetingRetention.apply(context: modelContext)
+                retentionStatus = "Deleted \(deleted) old \(deleted == 1 ? "meeting" : "meetings"). Others are deleted as they pass \(Self.label(for: days))."
+                pendingDays = nil
+            }
+            Button("Cancel", role: .cancel) { pendingDays = nil }
+        } message: {
+            Text("They're older than \(Self.label(for: pendingDays ?? 0)), along with their audio. Pinned meetings are kept. This cannot be undone. Back up first if you might want them.")
+        }
+        #if DEBUG
+        .task { registerTestCommands() }
+        #endif
+    }
+
+    private static func label(for days: Int) -> String {
+        switch days {
+        case 182: "6 months"
+        case 365: "1 year"
+        default: "\(days) days"
+        }
+    }
+
+    /// Turning it on (or shortening it) asks first when it would delete meetings now.
+    private func changeRetention(_ days: Int) {
+        let count = MeetingRetention.expired(olderThan: days, in: modelContext, keeping: MeetingRetention.inUse).count
+        if days > 0, count > 0 {
+            pendingCount = count
+            pendingDays = days
+        } else {
+            retentionDays = days
+            MeetingRetention.days = days
+        }
+    }
+
+    private func choose(_ kind: LibraryBackup.Kind) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Choose"
+        panel.message = "Choose where to put the new folder."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await write(kind, to: url) }
+    }
+
+    @discardableResult
+    private func write(_ kind: LibraryBackup.Kind, to url: URL) async -> String {
+        isWorking = true
+        failure = nil
+        defer { isWorking = false }
+        do {
+            let result = try await LibraryBackup.run(kind, to: url, context: modelContext)
+            lastFolder = result.folder
+            status = "\(result.meetingCount) meetings saved to \u{201C}\(result.folder.lastPathComponent)\u{201D}."
+            return result.folder.path
+        } catch {
+            failure = error.localizedDescription
+            return "failed: \(error.localizedDescription)"
+        }
+    }
+
+    #if DEBUG
+    private func registerTestCommands() {
+        // libraryBackup:<folder>,<audio|noaudio|markdown>: the Back Up / Export buttons, without the panel.
+        E2EDriver.shared.register("libraryBackup") { argument in
+            let parts = argument.split(separator: ",").map(String.init)
+            guard parts.count == 2 else { throw E2EError("libraryBackup:<folder>,<audio|noaudio|markdown>") }
+            let kind: LibraryBackup.Kind = parts[1] == "markdown" ? .markdown : .backup(includeAudio: parts[1] == "audio")
+            return await write(kind, to: URL(filePath: parts[0]))
+        }
+        // retention:<days>: the Delete old meetings menu (asks first if it would delete now).
+        E2EDriver.shared.register("retention") { argument in
+            changeRetention(Int(argument) ?? 0)
+            return pendingDays != nil ? "asking to delete \(pendingCount)" : "set \(MeetingRetention.days)"
+        }
+    }
+    #endif
 }

@@ -3,6 +3,7 @@ import AppKit
 import AVFoundation
 import Foundation
 import OSLog
+import SwiftData
 
 /// Drives the real app for end-to-end tests, without a microphone, the share picker or a person.
 ///
@@ -97,6 +98,27 @@ final class E2EDriver {
         case "home":
             MainWindowController.shared.showMainWindow()
             return nil
+        case "backdate":
+            // backdate:<meeting id>,<days>: moves a meeting's times that many days into the past.
+            let parts = argument.split(separator: ",")
+            guard parts.count == 2, let id = UUID(uuidString: String(parts[0])), let days = Double(parts[1]),
+                  let context = sessionManager.debugModelContext,
+                  let session = try context.fetch(FetchDescriptor<MeetingSession>(predicate: #Predicate { $0.id == id })).first
+            else { throw E2EError("backdate:<id>,<days>") }
+            let shift = -days * 86_400
+            session.startedAt = session.startedAt.addingTimeInterval(shift)
+            session.endedAt = session.endedAt?.addingTimeInterval(shift)
+            try context.save()
+            return session.startedAt.formatted()
+        case "archive", "pin":
+            guard let id = UUID(uuidString: argument), let context = sessionManager.debugModelContext,
+                  let session = try context.fetch(FetchDescriptor<MeetingSession>(predicate: #Predicate { $0.id == id })).first
+            else { throw E2EError("\(name):<id>") }
+            if name == "archive" { SessionActions.archive(session, context: context) } else { SessionActions.togglePin(session, context: context) }
+            return nil
+        case "retentionRun":
+            guard let context = sessionManager.debugModelContext else { return "no store" }
+            return "deleted \(MeetingRetention.apply(context: context))"
         case "popOut":
             sessionManager.popOutOverlay()
             return nil
