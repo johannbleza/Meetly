@@ -18,8 +18,6 @@ struct OverlayChatSidebar<Composer: View>: View {
     /// Everything but the thread, dividers included.
     private var chromeHeight: CGFloat { headerHeight + footerHeight + 2 }
 
-    private static var answerID: String { "sidebar-answer" }
-
     /// Earlier questions and answers; the latest question and its answer show below them.
     private var priorMessages: [ChatMessage] {
         let messages = sessionManager.overlayQAMessages
@@ -69,55 +67,46 @@ struct OverlayChatSidebar<Composer: View>: View {
     }
 
     private var thread: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    ForEach(priorMessages) { message in
-                        if message.kind == .userQuestion {
-                            questionBubble(message.text, images: message.imageAttachments)
-                        } else {
-                            answerText(message.text, isCurrent: false)
-                        }
-                    }
-                    if let question = sessionManager.activeQuestion {
-                        questionBubble(question, images: sessionManager.activeQuestionImages)
-                    }
-                    // A streamed answer shows as it's written, while the question still awaits it.
-                    if sessionManager.isAwaitingAnswer, sessionManager.activeAnswer == nil {
-                        HStack(spacing: 8) {
-                            ProgressView()
-                                .controlSize(.small)
-                            Text("Thinking…")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.vertical, 2)
-                        .id(Self.answerID)
-                    } else if let answer = sessionManager.activeAnswer {
-                        answerText(answer, isCurrent: true)
-                            .id(Self.answerID)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(priorMessages) { message in
+                    if message.kind == .userQuestion {
+                        questionBubble(message.text, images: message.imageAttachments)
+                    } else {
+                        answerText(message.text)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                    if abs(height - threadHeight) > OverlayGlassStyle.resizeThreshold {
-                        threadHeight = height
+                if let question = sessionManager.activeQuestion {
+                    questionBubble(question, images: sessionManager.activeQuestionImages)
+                }
+                // A streamed answer shows as it's written, while the question still awaits it.
+                if sessionManager.isAwaitingAnswer, sessionManager.activeAnswer == nil {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("Thinking…")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
                     }
+                    .padding(.vertical, 2)
+                } else if let answer = sessionManager.activeAnswer {
+                    answerText(answer)
                 }
             }
-            .frame(height: scrollHeight)
-            .onChange(of: sessionManager.isAwaitingAnswer) { _, awaiting in
-                if awaiting { scrollToAnswer(proxy) }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                if abs(height - threadHeight) > OverlayGlassStyle.resizeThreshold {
+                    threadHeight = height
+                }
             }
-            // Once per answer: a streamed answer changes every few words, and overlapping
-            // animated scrolls make the text shake.
-            .onChange(of: sessionManager.activeAnswer == nil) { _, isNil in
-                if !isNil { scrollToAnswer(proxy) }
-            }
-            .onAppear { scrollToAnswer(proxy) }
+            // A short thread starts at the top, not down by the field.
+            .frame(minHeight: scrollHeight, alignment: .top)
         }
+        .frame(height: scrollHeight)
+        // Like any chat: it opens on the latest message and follows a streamed answer.
+        .defaultScrollAnchor(.bottom)
     }
 
     @ViewBuilder
@@ -158,34 +147,26 @@ struct OverlayChatSidebar<Composer: View>: View {
             }
             Text(text)
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.primary.opacity(0.92))
                 .multilineTextAlignment(.leading)
                 .textSelection(.enabled)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
-                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, 36)
     }
 
-    private func answerText(_ text: String, isCurrent: Bool) -> some View {
+    /// Every answer at full strength, earlier ones too: it's a chat, not the transcript.
+    private func answerText(_ text: String) -> some View {
         Text(text)
-            .font(isCurrent ? .body : .callout)
-            .foregroundStyle(isCurrent ? .primary : .secondary)
+            .font(.body)
+            .foregroundStyle(.primary)
             .lineSpacing(2)
             .multilineTextAlignment(.leading)
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func scrollToAnswer(_ proxy: ScrollViewProxy) {
-        // Wait a beat for the answer view to join the scroll hierarchy.
-        DispatchQueue.main.async {
-            withAnimation(OverlayGlassStyle.resizeAnimation) {
-                proxy.scrollTo(Self.answerID, anchor: .top)
-            }
-        }
     }
 }
 

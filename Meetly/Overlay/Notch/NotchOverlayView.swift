@@ -35,6 +35,12 @@ struct NotchOverlayView: View {
     /// exactly this height, so dragging it open grows from where it is instead of jumping.
     @State private var captionStackHeight: CGFloat = 0
     @State private var splash: CGFloat = 0
+    /// The answer state's columns: the chat is at least as tall as the transcript beside it, so
+    /// dragging the notch taller grows both, with the question field staying at the bottom.
+    @State private var transcriptColumnHeight: CGFloat = 0
+    @State private var chatThreadNaturalHeight: CGFloat = 0
+    @State private var chatHeaderHeight: CGFloat = 0
+    @State private var chatFooterHeight: CGFloat = 0
     @FocusState private var isQuestionFieldFocused: Bool
 
     private let lingerDuration: Duration = .seconds(4)
@@ -363,6 +369,7 @@ struct NotchOverlayView: View {
                 HStack(alignment: .top, spacing: 15) {
                     transcriptArea(previousLineSlots: 3)
                         .frame(maxWidth: .infinity, alignment: .topLeading)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { transcriptColumnHeight = $0 }
                     chatColumn
                 }
                 countdownRow
@@ -621,38 +628,67 @@ struct NotchOverlayView: View {
         }
     }
 
-    /// Earlier questions and answers in this chat; the latest question and answer show below them.
+    /// Earlier questions and answers in this chat; the latest question and its answer follow.
     private var priorConversation: [ChatMessage] {
         let messages = sessionManager.overlayQAMessages
         return Array(messages.dropLast(sessionManager.isAwaitingAnswer ? 1 : 2))
     }
 
     static let chatColumnWidth: CGFloat = 300
+    /// How tall the thread grows on its own before it scrolls; dragging the notch taller gives it more.
+    private static let chatThreadMaxHeight: CGFloat = 300
+    private static let chatColumnSpacing: CGFloat = 8
 
+    private var chatThreadHeight: CGFloat {
+        let chrome = chatHeaderHeight + chatFooterHeight + 2 * Self.chatColumnSpacing
+        let natural = min(chatThreadNaturalHeight, Self.chatThreadMaxHeight)
+        return max(transcriptColumnHeight - chrome, natural, 36)
+    }
+
+    /// A plain chat: questions on the right, answers under them, the question field at the bottom.
     private var chatColumn: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            answerBody
-            if model.isComposing {
-                composer
-            } else {
-                Button(action: startQuestion) {
-                    HStack(spacing: 7) {
-                        Image(systemName: "text.bubble")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text("Ask a follow-up…")
-                            .font(.system(size: 12))
-                        Spacer(minLength: 0)
-                    }
-                    .foregroundStyle(.white.opacity(0.45))
-                    .padding(.horizontal, 10)
-                    .frame(height: 26)
-                    .background(.white.opacity(0.07), in: Capsule())
-                    .contentShape(Capsule())
+        VStack(alignment: .leading, spacing: Self.chatColumnSpacing) {
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 10.5, weight: .semibold))
+                Text("Ask AI")
+                    .font(.system(size: 11.5, weight: .semibold))
+                Spacer(minLength: 0)
+                NotchIconButton(systemImage: "xmark", help: "Close chat") {
+                    sessionManager.dismissActiveAnswer()
+                    cancelQuestion()
                 }
-                .buttonStyle(NotchPressStyle())
-                .disabled(sessionManager.isAwaitingAnswer)
-                .transition(.opacity)
             }
+            .foregroundStyle(.white.opacity(0.5))
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { chatHeaderHeight = $0 }
+
+            chatThread
+                .frame(height: chatThreadHeight)
+
+            Group {
+                if model.isComposing {
+                    composer
+                } else {
+                    Button(action: startQuestion) {
+                        HStack(spacing: 7) {
+                            Image(systemName: "text.bubble")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text("Ask a follow-up…")
+                                .font(.system(size: 12))
+                            Spacer(minLength: 0)
+                        }
+                        .foregroundStyle(.white.opacity(0.45))
+                        .padding(.horizontal, 10)
+                        .frame(height: 26)
+                        .background(.white.opacity(0.07), in: Capsule())
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(NotchPressStyle())
+                    .disabled(sessionManager.isAwaitingAnswer)
+                    .transition(.opacity)
+                }
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { chatFooterHeight = $0 }
         }
         .frame(width: Self.chatColumnWidth, alignment: .topLeading)
         .overlay(alignment: .leading) {
@@ -663,43 +699,42 @@ struct NotchOverlayView: View {
         }
     }
 
-    private var answerBody: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if !priorConversation.isEmpty {
-                NotchChatHistory(messages: priorConversation)
-            }
-            HStack(alignment: .center, spacing: 6) {
+    private var chatThread: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(priorConversation) { message in
+                    if message.kind == .userQuestion {
+                        NotchChatQuestion(text: message.text)
+                    } else {
+                        NotchChatAnswer(text: message.text)
+                    }
+                }
                 if let question = sessionManager.activeQuestion {
-                    Text(question)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.white.opacity(0.62))
-                        .lineLimit(2)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(.white.opacity(0.09), in: Capsule())
+                    NotchChatQuestion(text: question)
                 }
-                Spacer(minLength: 0)
-                NotchIconButton(systemImage: "xmark", help: "Close") {
-                    sessionManager.dismissActiveAnswer()
-                    cancelQuestion()
+                // A streamed answer shows as it's written, while the question is still awaiting it.
+                if sessionManager.isAwaitingAnswer, sessionManager.activeAnswer == nil {
+                    HStack(spacing: 8) {
+                        Image(systemName: "ellipsis.bubble")
+                            .font(.system(size: 13, weight: .semibold))
+                            .symbolEffect(.variableColor.iterative.reversing, options: .repeating)
+                        Text("Thinking…")
+                            .font(.system(size: 13, weight: .medium))
+                    }
+                    .foregroundStyle(.white.opacity(0.7))
+                    .padding(.vertical, 2)
+                } else if let answer = sessionManager.activeAnswer {
+                    NotchChatAnswer(text: answer)
                 }
             }
-
-            // A streamed answer shows as it's written, while the question is still awaiting it.
-            if sessionManager.isAwaitingAnswer, sessionManager.activeAnswer == nil {
-                HStack(spacing: 8) {
-                    Image(systemName: "ellipsis.bubble")
-                        .font(.system(size: 13, weight: .semibold))
-                        .symbolEffect(.variableColor.iterative.reversing, options: .repeating)
-                    Text("Thinking…")
-                        .font(.system(size: 13, weight: .medium))
-                }
-                .foregroundStyle(.white.opacity(0.7))
-                .padding(.vertical, 2)
-            } else if let answer = sessionManager.activeAnswer {
-                NotchAnswerText(text: answer)
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { chatThreadNaturalHeight = $0 }
+            // A short thread starts at the top, not down by the field.
+            .frame(minHeight: chatThreadHeight, alignment: .top)
         }
+        // Like any chat: it opens on the latest message and follows a streamed answer.
+        .defaultScrollAnchor(.bottom)
+        .scrollIndicators(.automatic)
     }
 
     /// A question the other side just asked: shown in the captions and hover states, like the countdown.
