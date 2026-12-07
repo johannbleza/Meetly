@@ -127,6 +127,19 @@ final class E2EDriver {
         case "bookmark":
             sessionManager.addBookmark()
             return sessionManager.currentSession.map { "\($0.bookmarks.count) bookmarks" } ?? "no meeting"
+        case "askedQuestion":
+            // The question the other side asked that the overlay offers to answer, if any.
+            return sessionManager.askedQuestion?.text ?? "none"
+        case "answerQuestion":
+            // Answers it (or their last turn) through the real AI path; returns the answer.
+            await sessionManager.answerAskedQuestion()
+            while sessionManager.isAwaitingAnswer {
+                try await Task.sleep(for: .milliseconds(200))
+            }
+            return sessionManager.activeAnswer ?? "no answer"
+        case "autoAnswer":
+            sessionManager.setAutoAnswer(argument != "off")
+            return sessionManager.isAutoAnswerOn ? "on" : "off"
         case "pause":
             await sessionManager.pauseMeeting()
             return "\(sessionManager.state)"

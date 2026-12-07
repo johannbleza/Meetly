@@ -187,6 +187,13 @@ struct HomeShellView: View {
                     try MeetingDocumentExporter.write(session, as: format, to: URL(fileURLWithPath: parts[2]))
                     return parts[2]
                 }
+                // exportAudio:<meeting id>,<path>: the meeting's audio mixed into one .m4a.
+                E2EDriver.shared.register("exportAudio") { argument in
+                    let parts = argument.split(separator: ",", maxSplits: 1).map(String.init)
+                    guard parts.count == 2, let id = UUID(uuidString: parts[0]) else { throw E2EError("bad arguments") }
+                    try await MeetingAudioExporter.write(sessionID: id, to: URL(fileURLWithPath: parts[1]))
+                    return parts[1]
+                }
                 // sendPlan:<meeting id>: what Notes and Reminders would get, without sending.
                 E2EDriver.shared.register("sendPlan") { [modelContext] argument in
                     guard let id = UUID(uuidString: argument),

@@ -11,6 +11,8 @@ struct RetranscribeSheet: View {
     @State private var engine = ""
     @State private var language = TranscriptionLanguage.system
     @State private var updateSummary = true
+    /// False while Apple Speech is picked for a language it has no model for (such as Filipino).
+    @State private var appleSpeechHasLanguage = true
 
     private static let appleSpeech = "apple"
 
@@ -43,8 +45,31 @@ struct RetranscribeSheet: View {
                 Toggle("Write a new summary afterwards", isOn: $updateSummary)
             }
             .formStyle(.columns)
+            .task(id: "\(engine)|\(language)") {
+                if engine == Self.appleSpeech {
+                    appleSpeechHasLanguage = await TranscriptionLanguage.appleSpeechSupports(language)
+                } else {
+                    appleSpeechHasLanguage = true
+                }
+            }
+            .onChange(of: language) { _, newLanguage in
+                // Picking a language Apple Speech lacks moves to Whisper, when a model is installed.
+                guard engine == Self.appleSpeech, let model = installedModels.last else { return }
+                Task {
+                    if await !TranscriptionLanguage.appleSpeechSupports(newLanguage), language == newLanguage {
+                        engine = model.rawValue
+                    }
+                }
+            }
 
-            if installedModels.isEmpty {
+            if !appleSpeechHasLanguage {
+                Text(installedModels.isEmpty
+                    ? "Apple Speech can't transcribe \(TranscriptionLanguage.displayName(for: language)). Download a Whisper model in Settings ▸ Transcription to transcribe it."
+                    : "Apple Speech can't transcribe \(TranscriptionLanguage.displayName(for: language)). Choose a Whisper model.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if installedModels.isEmpty {
                 Text("Download a Whisper model in Settings ▸ Transcription for the most accurate results.")
                     .font(.system(size: 12))
                     .foregroundStyle(AppTheme.textSecondary)
@@ -67,6 +92,7 @@ struct RetranscribeSheet: View {
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
+                .disabled(!appleSpeechHasLanguage)
             }
         }
         .padding(22)

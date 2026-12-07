@@ -64,6 +64,7 @@ struct SettingsView: View {
     @State private var transcriptionEngine = AppSettings.transcriptionEngine
     @State private var whisperModel = AppSettings.whisperModel
     @State private var transcriptionLanguage = AppSettings.transcriptionLanguage
+    @State private var appleSpeechHasLanguage = true
     @State private var myName = AppSettings.myName
     @State private var summaryTemplate = AppSettings.summaryTemplate
     @State private var summaryInstructions = AppSettings.summaryInstructions
@@ -79,6 +80,7 @@ struct SettingsView: View {
     @State private var codexLiveModel = AppSettings.codexLiveModel
     @State private var aiWebSearchEnabled = AppSettings.aiWebSearchEnabled
     @State private var aiFallbackEnabled = AppSettings.aiFallbackEnabled
+    @State private var autoAnswerQuestions = AppSettings.autoAnswerQuestions
     @State private var overlayOpacity = AppSettings.overlayOpacity
     @State private var hideFromScreenShare = AppSettings.hideFromScreenShare
     @State private var captureMeetingAudioByDefault = AppSettings.captureMeetingAudioByDefault
@@ -144,6 +146,7 @@ struct SettingsView: View {
         }
         .onChange(of: aiWebSearchEnabled) { _, newValue in AppSettings.aiWebSearchEnabled = newValue }
         .onChange(of: aiFallbackEnabled) { _, newValue in AppSettings.aiFallbackEnabled = newValue }
+        .onChange(of: autoAnswerQuestions) { _, newValue in AppSettings.autoAnswerQuestions = newValue }
         .onChange(of: overlayOpacity) { _, newValue in AppSettings.overlayOpacity = newValue }
         .onChange(of: hideFromScreenShare) { _, newValue in
             AppSettings.hideFromScreenShare = newValue
@@ -311,6 +314,13 @@ struct SettingsView: View {
                     ForEach(TranscriptionLanguage.choices, id: \.code) { choice in
                         Text(choice.name).tag(choice.code)
                     }
+                }
+            }
+            .task(id: "\(transcriptionEngine)-\(transcriptionLanguage)") {
+                if transcriptionEngine == .appleSpeech {
+                    appleSpeechHasLanguage = await TranscriptionLanguage.appleSpeechSupports(transcriptionLanguage)
+                } else {
+                    appleSpeechHasLanguage = true
                 }
             }
 
@@ -507,6 +517,15 @@ struct SettingsView: View {
             }
         }
 
+        SettingsSection("During calls", footer: "When someone asks you something, the overlay and the notch offer to answer it. The Auto chip there turns this on or off for one call.") {
+            SettingsRow(
+                title: "Answer questions automatically",
+                subtitle: "Writes an answer you can read out as soon as the other side asks you a question, without a click. Each question uses \(aiProvider.label)."
+            ) {
+                settingsSwitch("Answer questions automatically", isOn: $autoAnswerQuestions)
+            }
+        }
+
         summariesSection
     }
 
@@ -571,6 +590,9 @@ struct SettingsView: View {
             return transcriptionEngine == .whisper
                 ? "Whisper works out the language as people speak. Short phrases can be misheard as another language; pick one if you know it."
                 : "Apple Speech can't detect the language, so it uses this Mac's language. Choose Whisper to detect it."
+        }
+        if !appleSpeechHasLanguage {
+            return "Apple Speech can't transcribe \(TranscriptionLanguage.displayName(for: transcriptionLanguage)) and will use another language instead. Choose Whisper for this language."
         }
         return "The language people speak in your meetings. A meeting can use another one: choose it from the meeting's menu."
     }

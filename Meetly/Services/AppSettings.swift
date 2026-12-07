@@ -82,6 +82,13 @@ enum AppSettings {
         set { defaults.set(newValue, forKey: "aiFallbackEnabled") }
     }
 
+    /// Answer questions the other side asks during a call without a click (the overlay's Auto chip
+    /// changes it for one call). Off by default: every question then uses the AI.
+    static var autoAnswerQuestions: Bool {
+        get { defaults.bool(forKey: "autoAnswerQuestions") }
+        set { defaults.set(newValue, forKey: "autoAnswerQuestions") }
+    }
+
     /// When enabled, Claude and Codex Q&A may search the web for questions that need current or external knowledge.
     static var aiWebSearchEnabled: Bool {
         get {

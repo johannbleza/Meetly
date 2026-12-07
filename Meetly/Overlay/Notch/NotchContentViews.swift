@@ -392,3 +392,75 @@ struct BookmarkChip: View {
         }
     }
 }
+
+/// A question the other side just asked, with a button that answers it, so nothing has to be
+/// typed when the user is put on the spot. The same card in the notch and the floating overlay
+/// (both always dark). One line tall, so the notch doesn't wobble as the question grows.
+struct AskedQuestionCard: View {
+    let sessionManager: SessionManager
+    let question: SessionManager.AskedQuestion
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "questionmark.bubble")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(AppTheme.accent)
+            Text("“\(question.text)”")
+                .font(.system(size: 12))
+                .foregroundStyle(.white.opacity(0.8))
+                .lineLimit(1)
+                .truncationMode(.head)
+                .help(question.text)
+            Spacer(minLength: 4)
+            // Also in auto-answer mode, which may still be waiting for them to finish.
+            Button("Answer") {
+                Task { await sessionManager.answerAskedQuestion() }
+            }
+            .buttonStyle(NotchCapsuleButtonStyle(isProminent: true))
+            .disabled(!sessionManager.canAnswerAskedQuestion)
+            .help("Write an answer you can read out")
+            NotchIconButton(systemImage: "xmark", help: "Not a question for me") {
+                sessionManager.dismissAskedQuestion()
+            }
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 4)
+        .padding(.vertical, 4)
+        .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .transition(.opacity.combined(with: .move(edge: .top)))
+    }
+}
+
+/// Turns auto-answer on or off for this call: icon only, like the bookmark, lit while on.
+struct AutoAnswerChip: View {
+    let sessionManager: SessionManager
+    /// The notch draws on black; the floating overlay on its glass.
+    var onNotch = true
+
+    var body: some View {
+        let isOn = sessionManager.isAutoAnswerOn
+        Button {
+            sessionManager.setAutoAnswer(!isOn)
+        } label: {
+            Image(systemName: "sparkles")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(isOn ? AppTheme.accent : (onNotch ? .white.opacity(0.88) : .primary))
+                .frame(width: 14)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(
+                    isOn
+                        ? AnyShapeStyle(AppTheme.accent.opacity(0.22))
+                        : (onNotch ? AnyShapeStyle(.white.opacity(0.1)) : AnyShapeStyle(.quaternary.opacity(0.6))),
+                    in: Capsule()
+                )
+                .contentShape(Capsule())
+        }
+        .buttonStyle(NotchPressStyle())
+        .notchControl()
+        .disabled(!sessionManager.isMeetingActive)
+        .help(isOn ? "Auto-answer is on: questions you're asked are answered as they come" : "Answer questions you're asked automatically")
+        .accessibilityLabel("Auto-answer questions")
+        .accessibilityValue(isOn ? "On" : "Off")
+    }
+}

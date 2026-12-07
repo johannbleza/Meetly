@@ -68,7 +68,7 @@ struct NotchOverlayView: View {
         if model.isHovering || model.isComposing || model.isShowingSettings {
             return .expanded
         }
-        if !sessionManager.liveCaptions.isEmpty || isLingering || hasCountdown {
+        if !sessionManager.liveCaptions.isEmpty || isLingering || hasCountdown || sessionManager.askedQuestion != nil {
             return .captions
         }
         return .compact
@@ -333,6 +333,7 @@ struct NotchOverlayView: View {
         case .captions:
             VStack(alignment: .leading, spacing: 8) {
                 NotchCaptionStack(lines: transcriptLines(limit: 2), previousLineSlots: 1)
+                askedQuestionRow
                 countdownRow
             }
             .padding(.horizontal, 18)
@@ -342,6 +343,7 @@ struct NotchOverlayView: View {
         case .expanded:
             VStack(alignment: .leading, spacing: 10) {
                 transcriptArea(previousLineSlots: 3)
+                askedQuestionRow
                 if model.isComposing {
                     composer
                 } else {
@@ -617,6 +619,7 @@ struct NotchOverlayView: View {
             .disabled(sessionManager.isAwaitingAnswer)
             // Marking a moment doesn't wait for an answer.
             BookmarkChip(sessionManager: sessionManager)
+            AutoAnswerChip(sessionManager: sessionManager)
             Spacer(minLength: 0)
         }
     }
@@ -663,6 +666,14 @@ struct NotchOverlayView: View {
             } else if let answer = sessionManager.activeAnswer {
                 NotchAnswerText(text: answer)
             }
+        }
+    }
+
+    /// A question the other side just asked: shown in the captions and hover states, like the countdown.
+    @ViewBuilder
+    private var askedQuestionRow: some View {
+        if let asked = sessionManager.askedQuestion {
+            AskedQuestionCard(sessionManager: sessionManager, question: asked)
         }
     }
 

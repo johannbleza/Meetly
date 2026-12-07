@@ -120,6 +120,7 @@ struct OverlayView: View {
                 }
                 contentArea
                 Divider().opacity(0.15)
+                askedQuestionRow
                 if isComposing {
                     OverlayInputBar(
                         text: $questionText,
@@ -518,7 +519,7 @@ struct OverlayView: View {
 
     /// Same chips, in the same order, as the notch's quick actions.
     private var actionRow: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 5) {
             actionButton("Ask", icon: "text.bubble") {
                 questionText = ""
                 withAnimation(OverlayGlassStyle.resizeAnimation) { isComposing = true }
@@ -533,11 +534,23 @@ struct OverlayView: View {
                 .disabled(sessionManager.state != .recording || sessionManager.isCapturingScreen)
                 .help("Screenshot your shared display and ask AI about it")
             BookmarkChip(sessionManager: sessionManager, onNotch: false)
+            AutoAnswerChip(sessionManager: sessionManager, onNotch: false)
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 12)
+        // Six chips only just fit the panel's width: kept tight so no label wraps.
+        .padding(.horizontal, 10)
         .padding(.top, 10)
         .padding(.bottom, 12)
+    }
+
+    /// A question the other side just asked, above the chips or the question field.
+    @ViewBuilder
+    private var askedQuestionRow: some View {
+        if let asked = sessionManager.askedQuestion {
+            AskedQuestionCard(sessionManager: sessionManager, question: asked)
+                .padding(.horizontal, 12)
+                .padding(.top, 10)
+        }
     }
 
     /// Asks right away and opens the question field, so a follow-up can be typed under the answer.
@@ -611,7 +624,9 @@ struct OverlayView: View {
         Button(action: action) {
             Label(title, systemImage: icon)
                 .font(.system(size: 11.5, weight: .medium))
-                .padding(.horizontal, 9)
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 8)
                 .padding(.vertical, 5)
                 .background(.quaternary.opacity(0.6), in: Capsule())
                 .contentShape(Capsule())

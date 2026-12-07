@@ -15,6 +15,17 @@ enum OverlayQuickPrompt {
     static let recap = "Give me a brief recap of what's been discussed so far."
     static let screen =
         "This is a screenshot of my screen right now. Explain what it shows and point out anything useful for this meeting."
+    /// Shown and saved for an answer to a question the other side asked.
+    static let answerTheirQuestionLabel = "Help me answer their question"
+    /// What the AI is asked instead. Fixed, pointing at the transcript: the question itself is
+    /// someone else's words and never goes into the instruction.
+    static let answerTheirQuestion = """
+    Someone else on the call just asked me a question: it's the last question from them in the transcript. \
+    Write what I could say back, in the first person, ready to read aloud: the direct answer first, \
+    then one supporting point if it helps. Don't repeat the question. If the meeting doesn't give \
+    enough to answer it, suggest what I could say instead, such as a clarifying question back. \
+    Reply with only the words I'd say, with no lead-in and no quotation marks.
+    """
 }
 
 struct OverlayToolbarDivider: View {

@@ -195,6 +195,10 @@ struct ExportMenuItems: View {
         ForEach(MeetingDocumentExporter.Format.allCases) { format in
             Button(format.menuTitle) { MeetingDocumentExporter.export(session, as: format) }
         }
+        if MeetingAudioExporter.hasAudio(session) {
+            Divider()
+            Button("Audio…") { MeetingAudioExporter.export(session) }
+        }
     }
 }
 

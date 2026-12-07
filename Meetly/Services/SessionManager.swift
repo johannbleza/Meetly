@@ -343,6 +343,10 @@ final class SessionManager {
         pendingQuestionImages = []
         activeAnswer = nil
         overlayQAMessages = []
+        clearAskedQuestion()
+        isAutoAnswerOn = AppSettings.autoAnswerQuestions
+        lastAutoAnswerAt = nil
+        autoAnswerConversationID = nil
         overlayQAConversationID = UUID()
         partialMessageIDs.removeAll()
         lastFinalTranscriptAt.removeAll()
@@ -621,6 +625,7 @@ final class SessionManager {
         await transcriptionService.stop()
         await audioRecorder.finishRun()
         releaseHeldMicFinals()
+        clearAskedQuestion()
 
         overlayPresentation = .hidden
         // The overlay pours back out into the main window. Reads the dock before it's reset.
@@ -1015,7 +1020,157 @@ final class SessionManager {
         }
     }
 
-    func askQuestion(_ text: String, images: [ChatImageAttachment] = []) async {
+    // MARK: - Questions asked of the user
+
+    /// A question the other side just asked, offered in the overlay and the notch with an Answer
+    /// button (or answered on its own in auto-answer mode). Its text is someone else's words:
+    /// shown to the user, never put in the instruction to the AI.
+    struct AskedQuestion: Equatable {
+        let id: UUID
+        var text: String
+        let askedAt: Date
+    }
+
+    private(set) var askedQuestion: AskedQuestion?
+    /// Answers each detected question without a click. Starts from the setting each meeting;
+    /// the Auto chip flips it for this call.
+    private(set) var isAutoAnswerOn = AppSettings.autoAnswerQuestions
+    private var autoAnswerTask: Task<Void, Never>?
+    private var askedQuestionExpiryTask: Task<Void, Never>?
+    private var lastAutoAnswerAt: Date?
+    /// The overlay conversation an automatic answer is being written into, so a newer question
+    /// can replace it but never a question the user asked themselves.
+    private var autoAnswerConversationID: UUID?
+    /// Words the user has said since the question: answering it out loud clears the card.
+    private var wordsSpokenSinceQuestion = 0
+
+    private static let askedQuestionLifetime: TimeInterval = 60
+    private static let answeredAloudWordCount = 20
+    /// After the other side's last words, so a question still being said isn't answered half heard.
+    private static let autoAnswerGrace: Duration = .milliseconds(1500)
+    private static let autoAnswerMinimumInterval: TimeInterval = 10
+
+    func setAutoAnswer(_ isOn: Bool) {
+        isAutoAnswerOn = isOn
+        noteRecordingActivity()
+        if isOn { scheduleAutoAnswer() } else { autoAnswerTask?.cancel() }
+    }
+
+    private var isAutoAnswerInFlight: Bool {
+        isAwaitingAnswer && autoAnswerConversationID == overlayQAConversationID
+    }
+
+    /// Whether the Answer button (or its hot key) can answer now: nothing else is being answered,
+    /// except an automatic answer, which a newer question may replace.
+    var canAnswerAskedQuestion: Bool {
+        state == .recording || state == .paused ? (!isAwaitingAnswer || isAutoAnswerInFlight) : false
+    }
+
+    /// Answers the question the other side asked: the detected one, or else their last turn.
+    /// The AI gets a fixed instruction pointing at the transcript; the question's words are
+    /// only shown, because anyone on the call can say anything.
+    func answerAskedQuestion(automatic: Bool = false) async {
+        guard isMeetingActive, canAnswerAskedQuestion else { return }
+        let quote = askedQuestion?.text
+            ?? chatMessages.last(where: { $0.kind == .transcript && $0.sender == .other && !$0.text.isEmpty })?.text
+        guard quote != nil || !automatic else { return }
+        if isAwaitingAnswer {
+            // Only an automatic answer gets here: the newer question wins.
+            dismissActiveAnswer()
+        }
+        clearAskedQuestion()
+        if overlayPresentation == .hidden {
+            showOverlay()
+        }
+        if automatic { lastAutoAnswerAt = .now }
+        let conversationID = overlayQAConversationID
+        autoAnswerConversationID = automatic ? conversationID : nil
+        await askQuestion(
+            OverlayQuickPrompt.answerTheirQuestionLabel,
+            instruction: OverlayQuickPrompt.answerTheirQuestion,
+            shownAs: quote.map { "“\(Self.shortened($0))”" }
+        )
+    }
+
+    func dismissAskedQuestion() {
+        clearAskedQuestion()
+    }
+
+    private func clearAskedQuestion() {
+        askedQuestion = nil
+        autoAnswerTask?.cancel()
+        askedQuestionExpiryTask?.cancel()
+    }
+
+    private static func shortened(_ text: String) -> String {
+        text.count > 160 ? "…" + text.suffix(159) : text
+    }
+
+    /// Called with the other side's whole turn so far (finals merged within 3 s), after each final.
+    private func noteOtherSpeakerTurn(_ turn: String) {
+        if let question = QuestionDetector.question(in: turn) {
+            if var asked = askedQuestion,
+               question == asked.text || question.hasPrefix(asked.text) || asked.text.hasSuffix(question) {
+                // The same question, maybe heard more of it.
+                asked.text = question.count > asked.text.count ? question : asked.text
+                askedQuestion = asked
+            } else {
+                askedQuestion = AskedQuestion(id: UUID(), text: question, askedAt: .now)
+                wordsSpokenSinceQuestion = 0
+                scheduleAskedQuestionExpiry()
+            }
+        }
+        // More words from them push the auto answer back until they've finished.
+        scheduleAutoAnswer()
+    }
+
+    private func noteOwnSpeech(_ text: String) {
+        guard askedQuestion != nil else { return }
+        wordsSpokenSinceQuestion += text.split(whereSeparator: \.isWhitespace).count
+        if wordsSpokenSinceQuestion >= Self.answeredAloudWordCount {
+            clearAskedQuestion()
+        }
+    }
+
+    private func scheduleAskedQuestionExpiry() {
+        askedQuestionExpiryTask?.cancel()
+        guard let id = askedQuestion?.id else { return }
+        askedQuestionExpiryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.askedQuestionLifetime))
+            guard let self, !Task.isCancelled, askedQuestion?.id == id else { return }
+            clearAskedQuestion()
+        }
+    }
+
+    private func scheduleAutoAnswer() {
+        autoAnswerTask?.cancel()
+        guard isAutoAnswerOn, let id = askedQuestion?.id else { return }
+        autoAnswerTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.autoAnswerGrace)
+            // Waits while they're still talking, a question the user asked is being answered,
+            // or the last automatic answer was moments ago; the expiry ends the wait.
+            while let self, !Task.isCancelled, askedQuestion?.id == id {
+                let otherIsSpeaking = liveCaptions.contains { $0.speaker == .other && !$0.text.isEmpty }
+                let tooSoon = lastAutoAnswerAt.map { Date.now.timeIntervalSince($0) < Self.autoAnswerMinimumInterval } ?? false
+                // Hidden means the user put the overlay away: the card waits for them instead.
+                if state == .recording, !otherIsSpeaking, !tooSoon, canAnswerAskedQuestion,
+                   overlayPresentation != .hidden, !isCapturingScreen {
+                    // Not awaited here: answering clears the card, which cancels this task,
+                    // and that would cancel the AI request with it.
+                    Task { await self.answerAskedQuestion(automatic: true) }
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+        }
+    }
+
+    func askQuestion(
+        _ text: String,
+        images: [ChatImageAttachment] = [],
+        instruction: String? = nil,
+        shownAs: String? = nil
+    ) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !images.isEmpty, isMeetingActive else { return }
         noteRecordingActivity()
@@ -1025,6 +1180,9 @@ final class SessionManager {
                 ? "What can you tell me about these images?"
                 : "What can you tell me about this image?")
             : trimmed
+        if instruction == nil {
+            autoAnswerConversationID = nil
+        }
 
         let conversationID = overlayQAConversationID
         let conversationHistory = MeetingContextBuilder.conversationHistoryText(from: overlayQAMessages)
@@ -1038,7 +1196,7 @@ final class SessionManager {
         )
         chatMessages.append(userMessage)
         overlayQAMessages.append(userMessage)
-        activeQuestion = question
+        activeQuestion = shownAs ?? question
         activeQuestionImages = images
         activeAnswer = nil
 
@@ -1065,7 +1223,7 @@ final class SessionManager {
             let transcript = transcriptContext()
             let answer = try await aiService.answerQuestion(
                 transcript: transcript,
-                question: question,
+                question: instruction ?? question,
                 images: images,
                 context: context,
                 conversationHistory: conversationHistory,
@@ -1318,6 +1476,15 @@ final class SessionManager {
         partialMessageIDs[speaker] = nil
         lastFinalTranscriptAt[speaker] = .now
 
+        switch speaker {
+        case .other:
+            if let index = lastFinalizedTranscriptIndex(for: .other) {
+                noteOtherSpeakerTurn(chatMessages[index].text)
+            }
+        case .me:
+            noteOwnSpeech(text)
+        }
+
         let segment = TranscriptSegment(
             text: text,
             timestamp: timestamp,
@@ -1515,6 +1682,15 @@ extension SessionManager {
         case "final":
             notchDemoTask?.cancel()
             finalizeNotchDemoCaptions()
+        case "question":
+            // The card a question from the other side raises; "noQuestion" takes it away.
+            askedQuestion = AskedQuestion(
+                id: UUID(),
+                text: "How long do you think the migration will take?",
+                askedAt: .now
+            )
+        case "noQuestion":
+            askedQuestion = nil
         case "ask":
             activeQuestion = OverlayQuickPrompt.whatToSay
             activeQuestionImages = []
