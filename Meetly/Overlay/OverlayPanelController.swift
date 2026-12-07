@@ -80,14 +80,22 @@ final class OverlayPanelController: NotchPanelControllerDelegate {
     /// Where the floating overlay last came to rest during this run.
     private var lastFloatingOrigin: CGPoint?
     /// Where the pointer holds the panel (from its top-left) while carrying it out of the notch.
-    private var detachedGrabOffset = CGPoint(x: OverlayGlassStyle.panelWidth / 2, y: 18)
+    private var detachedGrabOffset = CGPoint(x: OverlayGlassStyle.canvasWidth / 2, y: 18)
     private var isDockReady = false
 
     /// The window is a fixed-size transparent canvas; SwiftUI draws the dark
     /// panel (at whatever size the content needs) top-anchored inside it. The
     /// window itself never resizes, so the UI can never be clipped by it.
     private static let canvasHeight: CGFloat = OverlayGlassStyle.panelMaxHeightWithPendingImage
-    private static let canvasWidth: CGFloat = OverlayGlassStyle.panelWidth
+    /// Wider than the panel, which sits in its middle, to leave room for the chat beside it.
+    private static let canvasWidth: CGFloat = OverlayGlassStyle.canvasWidth
+    /// How far the panel's left edge is from the canvas's.
+    private static let panelInset: CGFloat = (canvasWidth - OverlayGlassStyle.panelWidth) / 2
+    private var panelMoveObserver: NSObjectProtocol?
+    /// Lets clicks through the canvas wherever nothing is drawn (`pointerTick`).
+    private var pointerTimer: Timer?
+    /// Fading out as the meeting ends: it takes no clicks, whatever the pointer is over.
+    private var isFadingAway = false
 
     private init() {
         notch.delegate = self
@@ -104,6 +112,11 @@ final class OverlayPanelController: NotchPanelControllerDelegate {
         }
         overlayGenie.contentHeight = panelContentHeight
         tearOff.contentHeight = panelContentHeight
+        let drawnX: () -> ClosedRange<CGFloat>? = { [weak self] in
+            self?.motion.drawnX
+        }
+        overlayGenie.contentX = drawnX
+        tearOff.contentX = drawnX
         tearOff.onProgress = { [weak self] phase, progress, slide in
             self?.tearOffProgressed(phase, progress: progress, slide: slide)
         }
@@ -483,6 +496,7 @@ final class OverlayPanelController: NotchPanelControllerDelegate {
         windowAnimator?.stop()
         isDockReady = false
         // On its way out; a click now would grab a panel that's about to be gone.
+        isFadingAway = true
         panel.ignoresMouseEvents = true
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.18
@@ -903,6 +917,7 @@ final class OverlayPanelController: NotchPanelControllerDelegate {
         // Parked where it'll be drawn: it isn't moved again while it's warped.
         panel.setFrameOrigin(origin)
         panel.ignoresMouseEvents = false
+        startPointerTracking()
         ScreenShareExclusion.apply(to: panel)
         panel.contentView?.layoutSubtreeIfNeeded()
         overlayReach = nil
@@ -948,6 +963,8 @@ final class OverlayPanelController: NotchPanelControllerDelegate {
 
     private func tearOffFinished(_ outcome: NotchTearOff.Outcome) {
         overlayReach = nil
+        // Moved while the tear-off ran, when the chat's side isn't updated.
+        defer { updateSidebarEdge() }
         switch outcome {
         case let .out(isHeld, restingOrigin, velocity):
             notch.setReach(0)
@@ -998,6 +1015,7 @@ final class OverlayPanelController: NotchPanelControllerDelegate {
         motion.reset()
         panel.setFrameOrigin(origin)
         panel.ignoresMouseEvents = false
+        startPointerTracking()
         ScreenShareExclusion.apply(to: panel)
         panel.contentView?.layoutSubtreeIfNeeded()
         overlayReach = nil
@@ -1140,7 +1158,12 @@ final class OverlayPanelController: NotchPanelControllerDelegate {
         var topLimit = visible.maxY - 8
         // Stay out of every screen's notch area, real or virtual; only a dock goes in there.
         topLimit = min(topLimit, NotchMetrics.metrics(for: screen).dockPoint.y - 8)
-        let x = min(max(origin.x, visible.minX + 8), visible.maxX - Self.canvasWidth - 8)
+        // The panel, not the canvas: the chat opens on whichever side has room.
+        let panelLeft = min(
+            max(origin.x + Self.panelInset, visible.minX + 8),
+            visible.maxX - OverlayGlassStyle.panelWidth - 8
+        )
+        let x = panelLeft - Self.panelInset
         let top = min(max(origin.y + Self.canvasHeight, visible.minY + 160), topLimit)
         return CGPoint(x: x.rounded(), y: (top - Self.canvasHeight).rounded())
     }
@@ -1221,6 +1244,7 @@ final class OverlayPanelController: NotchPanelControllerDelegate {
 
     private func overlayGenieFinished(_ direction: WindowGenieController.Direction, completed: Bool) {
         overlayReach = nil
+        defer { updateSidebarEdge() }
         if stopHandoff != nil, direction == .collapse {
             // In, or cut short (hidden): the window comes out either way. Showing the overlay
             // again clears the handoff before it cancels this.
@@ -1271,11 +1295,14 @@ final class OverlayPanelController: NotchPanelControllerDelegate {
         }
         panel.alphaValue = 1
         panel.ignoresMouseEvents = false
+        startPointerTracking()
         ScreenShareExclusion.apply(to: panel)
         panel.orderFrontRegardless()
     }
 
     private func hideFloating() {
+        stopPointerTracking()
+        isFadingAway = false
         endOverlayTearOff()
         overlayGenie.cancel(hiding: true)
         windowAnimator?.stop()
@@ -1320,6 +1347,67 @@ final class OverlayPanelController: NotchPanelControllerDelegate {
         }
     }
 
+    // MARK: - Clicks through the canvas
+
+    /// The window is a transparent canvas much bigger than the panel, and a transparent window
+    /// still takes the clicks on it. So it takes the mouse only while the pointer is over
+    /// something drawn, like the notch does (`NotchPanelController.pointerTick`).
+    /// Called wherever the panel is shown and takes the mouse again, so it also ends a fade.
+    private func startPointerTracking() {
+        isFadingAway = false
+        guard pointerTimer == nil else { return }
+        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.pointerTick() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        pointerTimer = timer
+    }
+
+    private func stopPointerTracking() {
+        pointerTimer?.invalidate()
+        pointerTimer = nil
+    }
+
+    private func pointerTick() {
+        guard let panel, panel.isVisible else { return }
+        // The genie, a tear-off and the fade at the end of a meeting set the mouse themselves.
+        guard !isFadingAway, overlayGenie.direction == nil, !overlayGenie.isHidingWindow,
+              tearOff.phase == nil else { return }
+        let mouse = NSEvent.mouseLocation
+        let frame = panel.frame
+        let point = CGPoint(x: mouse.x - frame.minX, y: frame.maxY - mouse.y)
+        let isOverDrawn = motion.hitRects.values.contains { $0.insetBy(dx: -4, dy: -4).contains(point) }
+        // A press that started on the panel keeps the mouse until it's released: dragging the
+        // resize handle or the panel carries the pointer off what's drawn.
+        let isHoldingPress = NSEvent.pressedMouseButtons & 1 != 0 && !panel.ignoresMouseEvents
+        let ignoresMouse = !(isOverDrawn || isHoldingPress)
+        if panel.ignoresMouseEvents != ignoresMouse {
+            panel.ignoresMouseEvents = ignoresMouse
+        }
+    }
+
+    /// Opens the chat on the side of the panel with room for it on screen: the side it's on
+    /// while that still fits, else the other. Not while the genie or a tear-off moves the window.
+    private func updateSidebarEdge() {
+        guard let panel, overlayGenie.direction == nil, tearOff.phase == nil else { return }
+        let top = Self.topCenter(ofCanvasAt: panel.frame.origin)
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(top) }) else { return }
+        let visible = screen.visibleFrame
+        let room = OverlayGlassStyle.sidebarGap + OverlayGlassStyle.sidebarWidth + 8
+        let panelLeft = panel.frame.minX + Self.panelInset
+        let panelRight = panelLeft + OverlayGlassStyle.panelWidth
+        let fitsTrailing = panelRight + room <= visible.maxX
+        let fitsLeading = panelLeft - room >= visible.minX
+        let edge: HorizontalEdge
+        switch motion.sidebarEdge {
+        case .trailing: edge = fitsTrailing || !fitsLeading ? .trailing : .leading
+        case .leading: edge = fitsLeading || !fitsTrailing ? .leading : .trailing
+        }
+        if edge != motion.sidebarEdge {
+            motion.sidebarEdge = edge
+        }
+    }
+
     /// The top middle of the drawn panel, which decides what display it's on.
     private static func topCenter(ofCanvasAt origin: CGPoint) -> CGPoint {
         CGPoint(x: origin.x + canvasWidth / 2, y: origin.y + canvasHeight - 1)
@@ -1341,7 +1429,7 @@ final class OverlayPanelController: NotchPanelControllerDelegate {
         guard panel == nil, let sessionManager else { return }
 
         let contentView = OverlayView(sessionManager: sessionManager)
-            .frame(width: OverlayGlassStyle.panelWidth)
+            .frame(width: Self.canvasWidth)
             .overlayMotion(motion)
             .environment(motion)
             .preferredColorScheme(.dark)
@@ -1398,5 +1486,13 @@ final class OverlayPanelController: NotchPanelControllerDelegate {
             }
         }
         self.panel = panel
+        panelMoveObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didMoveNotification,
+            object: panel,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateSidebarEdge() }
+        }
+        updateSidebarEdge()
     }
 }

@@ -69,6 +69,8 @@ final class NotchTearOff: NSObject {
     var onFinish: ((Outcome) -> Void)?
     /// How much of the panel, from its top, is drawn (nil: all of it). Read every frame.
     var contentHeight: (() -> CGFloat?)?
+    /// The span of the panel, from its left, that's drawn (nil: all of it). Read every frame.
+    var contentX: (() -> ClosedRange<CGFloat>?)?
 
     private(set) var phase: Phase?
 
@@ -282,7 +284,8 @@ final class NotchTearOff: NSObject {
             window: WindowWarp.globalRect(drawn),
             target: mouth,
             progress: g,
-            contentHeight: contentHeight?()
+            contentHeight: contentHeight?(),
+            contentX: contentX?()
         )
         return WindowWarp.set(window, columns: GenieMesh.columns, rows: GenieMesh.rows, mesh: mesh)
     }

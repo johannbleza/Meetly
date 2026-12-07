@@ -12,6 +12,15 @@ final class OverlayMotion {
     /// The drawn panel's height (the window is a taller transparent canvas), measured by the
     /// view, so the genie funnels only what shows. Nothing draws from it.
     @ObservationIgnored var panelHeight: CGFloat = 0
+    /// The drawn span across the canvas (the panel, and the chat beside it when it's open),
+    /// measured by the view, so the genie narrows only what shows.
+    @ObservationIgnored var drawnX: ClosedRange<CGFloat>?
+    /// Which side of the panel the chat opens on: the one with room on screen, chosen by
+    /// `OverlayPanelController` as the panel moves.
+    var sidebarEdge: HorizontalEdge = .trailing
+    /// What's drawn, in the window's top-left coordinates (the panel, the chat beside it),
+    /// measured by the view. The rest of the canvas lets clicks through to what's under it.
+    @ObservationIgnored var hitRects: [String: CGRect] = [:]
     /// Keeps the meeting panel drawn after the meeting stops, while it's sucked into the notch,
     /// instead of it turning into the idle prompt on its way in.
     var holdsMeetingLayout = false

@@ -1,14 +1,6 @@
 import AppKit
 import SwiftUI
 
-private struct OverlayContentHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
 struct OverlayView: View {
     @Bindable var sessionManager: SessionManager
     /// Set by `OverlayPanelController` for the tear-off and dock animations.
@@ -21,15 +13,14 @@ struct OverlayView: View {
     @State private var isComposing = false
     @State private var isFollowingLive = true
     @State private var scrollDistanceFromBottom: CGFloat = 0
-    @State private var measuredAnswerHeight: CGFloat = 0
     @State private var preferredContentHeight = OverlayGlassStyle.clampContentHeight(
         CGFloat(AppSettings.overlayContentHeight)
     )
-    /// After a manual drag, keep the chosen height even if an answer would auto-grow.
-    @State private var suppressAnswerAutoGrow = false
+    /// The transcript panel's drawn height, which the chat beside it matches.
+    @State private var meetingPanelHeight: CGFloat = 0
+    @State private var sidebarHeight: CGFloat = 0
 
     private static let liveSubtitleID = "live-subtitle"
-    private static let activeAnswerID = "active-answer"
     private static let scrollBottomThreshold: CGFloat = 20
 
     private var hasQuestionContext: Bool {
@@ -39,22 +30,31 @@ struct OverlayView: View {
             || sessionManager.activeQuestion != nil
     }
 
-    /// Completed Q&A from earlier in this overlay chat (latest question stays in the banner).
-    private var priorConversationMessages: [ChatMessage] {
-        let messages = sessionManager.overlayQAMessages
-        if sessionManager.isAwaitingAnswer {
-            return Array(messages.dropLast())
-        }
-        return Array(messages.dropLast(2))
+    /// The chat opens beside the panel, so the transcript stays in view under an answer.
+    private var showsSidebar: Bool {
+        hasQuestionContext && !isFolded
     }
 
-    /// User-resized baseline; answers can grow above it unless the user has dragged.
+    private var sidebarEdge: HorizontalEdge {
+        motion?.sidebarEdge ?? .trailing
+    }
+
+    /// The transcript area's height, as the user last dragged it.
     private var scrollAreaHeight: CGFloat {
-        let preferred = OverlayGlassStyle.clampContentHeight(preferredContentHeight)
-        guard sessionManager.activeAnswer != nil, !suppressAnswerAutoGrow else {
-            return preferred
+        OverlayGlassStyle.clampContentHeight(preferredContentHeight)
+    }
+
+    /// What's drawn across the canvas, for the genie: the panel in the middle, and the chat on
+    /// one side of it when it's open. Padded for the shadow.
+    private var drawnSpan: ClosedRange<CGFloat> {
+        let inset = (OverlayGlassStyle.canvasWidth - OverlayGlassStyle.panelWidth) / 2
+        var left = inset
+        var right = inset + OverlayGlassStyle.panelWidth
+        if showsSidebar, sessionManager.isMeetingActive || motion?.holdsMeetingLayout == true {
+            let room = OverlayGlassStyle.sidebarGap + OverlayGlassStyle.sidebarWidth
+            if sidebarEdge == .trailing { right += room } else { left -= room }
         }
-        return max(preferred, OverlayGlassStyle.answerContentHeight(measured: measuredAnswerHeight))
+        return (left - 20)...(right + 20)
     }
 
     private var isFolded: Bool {
@@ -68,6 +68,9 @@ struct OverlayView: View {
             } else {
                 idleOverlay
             }
+        }
+        .onChange(of: drawnSpan, initial: true) { _, span in
+            motion?.drawnX = span
         }
     }
 
@@ -85,6 +88,9 @@ struct OverlayView: View {
             .modifier(dropTarget(cornerRadius: Self.idleCornerRadius))
             .overlayMotionChrome(motion, cornerRadius: Self.idleCornerRadius)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { motion?.panelHeight = $0 }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+                motion?.hitRects = ["panel": frame]
+            }
             .shadow(color: .black.opacity(0.12), radius: 16, y: 6)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
@@ -114,30 +120,14 @@ struct OverlayView: View {
 
             VStack(spacing: 0) {
                 Divider().opacity(0.25)
-                if let question = sessionManager.activeQuestion {
-                    questionBanner(question)
-                    Divider().opacity(0.15)
-                }
                 contentArea
                 Divider().opacity(0.15)
-                if isComposing {
-                    OverlayInputBar(
-                        text: $questionText,
-                        pendingImages: $sessionManager.pendingQuestionImages,
-                        isDisabled: !sessionManager.isMeetingActive,
-                        isSendBlocked: sessionManager.isAwaitingAnswer,
-                        contextItems: sessionManager.contextItems,
-                        onAddContext: { Task { await sessionManager.addContext() } },
-                        onRemoveContext: sessionManager.removeContext,
-                        onCancel: cancelComposing,
-                        focusOnAppear: true
-                    ) { question, images in
-                        // The field stays open for follow-ups until it's cancelled or the chat is closed.
-                        Task { await sessionManager.askQuestion(question, images: images) }
-                    }
-                    .padding(.top, 2)
-                    .layoutPriority(1)
-                    .transition(.opacity)
+                // Once a chat is open, the question field moves into it, beside the panel.
+                if isComposing, !hasQuestionContext {
+                    questionInputBar
+                        .padding(.top, 2)
+                        .layoutPriority(1)
+                        .transition(.opacity)
                 } else {
                     actionRow
                         .transition(.opacity)
@@ -147,7 +137,6 @@ struct OverlayView: View {
                     OverlayResizeHandle(
                         currentHeight: { scrollAreaHeight },
                         onHeightChange: { newHeight in
-                            suppressAnswerAutoGrow = true
                             preferredContentHeight = newHeight
                             AppSettings.overlayContentHeight = Double(newHeight)
                         }
@@ -166,7 +155,15 @@ struct OverlayView: View {
         .overlayGlassPanel()
         .modifier(dropTarget(cornerRadius: OverlayGlassStyle.cornerRadius))
         .overlayMotionChrome(motion)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { motion?.panelHeight = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { meetingPanelHeight = $0 }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+            motion?.hitRects["panel"] = frame
+        }
+        .overlay(alignment: .topTrailing) { chatDrawer(on: .trailing) }
+        .overlay(alignment: .topLeading) { chatDrawer(on: .leading) }
+        .onChange(of: max(meetingPanelHeight, showsSidebar ? sidebarHeight : 0), initial: true) { _, height in
+            motion?.panelHeight = height
+        }
         .shadow(color: .black.opacity(0.12), radius: 16, y: 6)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onAppear {
@@ -184,19 +181,10 @@ struct OverlayView: View {
             if !isComposing { questionText = "" }
             withAnimation(OverlayGlassStyle.resizeAnimation) { isComposing = true }
         }
-        .onChange(of: sessionManager.activeAnswer) { _, answer in
-            if answer == nil {
-                measuredAnswerHeight = 0
-            }
-            // New or cleared answer: restore persisted size and allow auto-grow again.
-            suppressAnswerAutoGrow = false
-            preferredContentHeight = OverlayGlassStyle.clampContentHeight(
-                CGFloat(AppSettings.overlayContentHeight)
-            )
-        }
         .animation(OverlayGlassStyle.resizeAnimation, value: isFolded)
         .animation(OverlayGlassStyle.resizeAnimation, value: isComposing)
-        .animation(OverlayGlassStyle.resizeAnimation, value: hasQuestionContext)
+        .animation(OverlayPhysics.Springs.content, value: showsSidebar)
+        .animation(OverlayPhysics.Springs.content, value: sidebarEdge)
         .animation(OverlayGlassStyle.resizeAnimation, value: scrollAreaHeight)
         .animation(OverlayGlassStyle.resizeAnimation, value: sessionManager.pendingQuestionImages.map(\.id))
     }
@@ -225,66 +213,49 @@ struct OverlayView: View {
         .padding(.vertical, 8)
     }
 
-    private func questionBanner(_ question: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            if !sessionManager.activeQuestionImages.isEmpty {
-                HStack(spacing: 6) {
-                    ForEach(sessionManager.activeQuestionImages) { image in
-                        ChatImageAttachmentPreview(attachment: image, style: .banner)
-                    }
-                }
-            }
-
-            Text(question)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(3)
-                .multilineTextAlignment(.leading)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(.quaternary.opacity(0.5), in: Capsule())
-
-            Spacer(minLength: 0)
-
-            Button {
-                sessionManager.dismissActiveAnswer()
-                cancelComposing()
-            } label: {
-                Image(systemName: "xmark")
-            }
-            .buttonStyle(.borderless)
-            .controlSize(.small)
-            .help("Close chat")
+    private var questionInputBar: some View {
+        OverlayInputBar(
+            text: $questionText,
+            pendingImages: $sessionManager.pendingQuestionImages,
+            isDisabled: !sessionManager.isMeetingActive,
+            isSendBlocked: sessionManager.isAwaitingAnswer,
+            contextItems: sessionManager.contextItems,
+            onAddContext: { Task { await sessionManager.addContext() } },
+            onRemoveContext: sessionManager.removeContext,
+            onCancel: cancelComposing,
+            focusOnAppear: true
+        ) { question, images in
+            // The field stays open for follow-ups until it's cancelled or the chat is closed.
+            Task { await sessionManager.askQuestion(question, images: images) }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
     }
 
-    private var priorConversation: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(priorConversationMessages) { message in
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(message.sender.label)
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.tertiary)
-
-                    if !message.imageAttachments.isEmpty {
-                        HStack(spacing: 4) {
-                            ForEach(message.imageAttachments) { image in
-                                ChatImageAttachmentPreview(attachment: image, style: .banner)
-                            }
-                        }
-                    }
-
-                    Text(message.text)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.leading)
-                        .textSelection(.enabled)
-                }
+    /// The chat beside the panel, on `edge`: one drawer per side, so moving the panel to the
+    /// other edge of the screen slides the chat back in on one side and out on the other.
+    private func chatDrawer(on edge: HorizontalEdge) -> some View {
+        OverlayChatDrawer(edge: edge, isOpen: showsSidebar && sidebarEdge == edge) {
+            OverlayChatSidebar(
+                sessionManager: sessionManager,
+                minHeight: meetingPanelHeight,
+                isComposing: isComposing,
+                onClose: {
+                    sessionManager.dismissActiveAnswer()
+                    cancelComposing()
+                },
+                onFollowUp: openComposerForFollowUp
+            ) {
+                questionInputBar
             }
-
-            Divider().opacity(0.2)
+            .padding(edge == .trailing ? .leading : .trailing, OverlayGlassStyle.sidebarGap)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { sidebarHeight = $0 }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+                motion?.hitRects["sidebar"] = frame
+            }
+            .onDisappear { motion?.hitRects["sidebar"] = nil }
+        }
+        // Beside the panel, not over it: its inner edge on the panel's edge.
+        .alignmentGuide(edge == .trailing ? .trailing : .leading) { dimensions in
+            edge == .trailing ? dimensions[.leading] : dimensions[.trailing]
         }
     }
 
@@ -292,81 +263,34 @@ struct OverlayView: View {
         sessionManager.chatMessages.filter { $0.kind == .transcript && !$0.isPartial }
     }
 
+    /// The transcript, always: the AI chat is in its own panel beside this one.
     private func contentStack(liveSubtitleID: String) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            if sessionManager.activeAnswer == nil, !sessionManager.isAwaitingAnswer {
-                if !finalizedTranscriptMessages.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(finalizedTranscriptMessages) { message in
-                            Text("[\(message.sender.label)] \(message.text)")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                                .multilineTextAlignment(.leading)
-                                .id(message.id)
-                        }
+            if !finalizedTranscriptMessages.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(finalizedTranscriptMessages) { message in
+                        Text("[\(message.sender.label)] \(message.text)")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.leading)
+                            .id(message.id)
                     }
-                } else if !sessionManager.transcriptHistory.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(Array(sessionManager.transcriptHistory.enumerated()), id: \.offset) { index, line in
-                            Text(line)
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                                .multilineTextAlignment(.leading)
-                                .id("transcript-history-\(index)")
-                        }
+                }
+            } else if !sessionManager.transcriptHistory.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(sessionManager.transcriptHistory.enumerated()), id: \.offset) { index, line in
+                        Text(line)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.leading)
+                            .id("transcript-history-\(index)")
                     }
                 }
             }
 
             Group {
-                if hasQuestionContext {
-                    VStack(alignment: .leading, spacing: 12) {
-                        if !priorConversationMessages.isEmpty {
-                            priorConversation
-                        }
-
-                        // A streamed answer shows as it's written, while the question is still awaiting it.
-                        if sessionManager.isAwaitingAnswer, sessionManager.activeAnswer == nil {
-                            HStack(spacing: 10) {
-                                ProgressView()
-                                    .controlSize(.regular)
-                                Text("Thinking…")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                Spacer(minLength: 0)
-                            }
-                            .padding(.vertical, 4)
-                            .id(Self.activeAnswerID)
-                        } else if let answer = sessionManager.activeAnswer {
-                            HStack(alignment: .top, spacing: 8) {
-                                Text(answer)
-                                    .font(.body)
-                                    .foregroundStyle(.primary)
-                                    .lineSpacing(2)
-                                    .multilineTextAlignment(.leading)
-                                    .textSelection(.enabled)
-                                Spacer(minLength: 0)
-                            }
-                            .id(Self.activeAnswerID)
-                        }
-                    }
-                    .background {
-                        // Size from the Q&A thread so live captions don't jitter the panel.
-                        GeometryReader { proxy in
-                            Color.clear.preference(
-                                key: OverlayContentHeightKey.self,
-                                value: proxy.size.height + 24 // content vertical padding
-                            )
-                        }
-                    }
-                }
-
                 if !sessionManager.liveCaptions.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
-                        if sessionManager.activeAnswer != nil || sessionManager.isAwaitingAnswer {
-                            Divider().opacity(0.2)
-                                .padding(.vertical, 4)
-                        }
                         ForEach(sessionManager.liveCaptions) { caption in
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(caption.speaker.label)
@@ -381,23 +305,21 @@ struct OverlayView: View {
                     }
                     .transaction { $0.animation = nil }
                     .id(liveSubtitleID)
-                } else if sessionManager.activeAnswer == nil, !sessionManager.isAwaitingAnswer {
-                    if sessionManager.state == .paused {
-                        Text("Paused")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .id(liveSubtitleID)
-                    } else if !finalizedTranscriptMessages.isEmpty {
-                        // No "Listening…" between utterances: it would flicker on every pause.
-                        Color.clear
-                            .frame(height: 1)
-                            .id(liveSubtitleID)
-                    } else {
-                        Text("Listening…")
-                            .font(.subheadline)
-                            .foregroundStyle(.tertiary)
-                            .id(liveSubtitleID)
-                    }
+                } else if sessionManager.state == .paused {
+                    Text("Paused")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .id(liveSubtitleID)
+                } else if !finalizedTranscriptMessages.isEmpty {
+                    // No "Listening…" between utterances: it would flicker on every pause.
+                    Color.clear
+                        .frame(height: 1)
+                        .id(liveSubtitleID)
+                } else {
+                    Text("Listening…")
+                        .font(.subheadline)
+                        .foregroundStyle(.tertiary)
+                        .id(liveSubtitleID)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -411,9 +333,6 @@ struct OverlayView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 contentStack(liveSubtitleID: Self.liveSubtitleID)
-            }
-            .onPreferenceChange(OverlayContentHeightKey.self) { height in
-                updateMeasuredAnswerHeight(height)
             }
             .onScrollGeometryChange(for: CGFloat.self) { geometry in
                 geometry.contentSize.height
@@ -435,34 +354,9 @@ struct OverlayView: View {
             .onChange(of: finalizedTranscriptMessages.count) { _, _ in
                 scrollToLiveIfFollowing(proxy: proxy)
             }
-            .onChange(of: sessionManager.isAwaitingAnswer) { _, awaiting in
-                if awaiting {
-                    scrollToAnswer(proxy: proxy)
-                }
-            }
-            .onChange(of: sessionManager.activeAnswer) { old, answer in
-                if answer != nil {
-                    // Once per answer: a streamed answer changes every few words, and overlapping
-                    // animated scrolls make the text shake.
-                    if old == nil {
-                        scrollToAnswer(proxy: proxy)
-                    }
-                } else if !sessionManager.isAwaitingAnswer {
-                    resumeFollowingLive(proxy: proxy)
-                }
-            }
-            .onChange(of: sessionManager.overlayQAMessages.count) { _, _ in
-                if sessionManager.isAwaitingAnswer || sessionManager.activeAnswer != nil {
-                    scrollToAnswer(proxy: proxy)
-                }
-            }
-            .onChange(of: measuredAnswerHeight) { _, height in
-                // Re-anchor after the panel grows so the answer stays in view.
-                guard height > 0, sessionManager.activeAnswer != nil else { return }
-                scrollToAnswer(proxy: proxy)
-            }
+            .onAppear { scrollToLiveIfFollowing(proxy: proxy) }
             .overlay(alignment: .bottomTrailing) {
-                if !isFollowingLive, sessionManager.activeAnswer == nil {
+                if !isFollowingLive {
                     Button {
                         isFollowingLive = true
                         withAnimation(OverlayGlassStyle.resizeAnimation) {
@@ -482,36 +376,8 @@ struct OverlayView: View {
         .layoutPriority(0)
     }
 
-    private func updateMeasuredAnswerHeight(_ height: CGFloat) {
-        guard sessionManager.activeAnswer != nil,
-              height.isFinite,
-              height > 0,
-              abs(height - measuredAnswerHeight) > OverlayGlassStyle.resizeThreshold
-        else { return }
-        measuredAnswerHeight = height
-    }
-
-    private func scrollToAnswer(proxy: ScrollViewProxy) {
-        // Wait a beat for the answer view to join the scroll hierarchy.
-        DispatchQueue.main.async {
-            withAnimation(OverlayGlassStyle.resizeAnimation) {
-                proxy.scrollTo(Self.activeAnswerID, anchor: .top)
-            }
-        }
-    }
-
-    private func resumeFollowingLive(proxy: ScrollViewProxy) {
-        isFollowingLive = true
-        // Wait for transcript / live subtitle to re-enter the hierarchy after dismiss.
-        DispatchQueue.main.async {
-            withAnimation(OverlayGlassStyle.resizeAnimation) {
-                proxy.scrollTo(Self.liveSubtitleID, anchor: .bottom)
-            }
-        }
-    }
-
     private func scrollToLiveIfFollowing(proxy: ScrollViewProxy) {
-        guard isFollowingLive, sessionManager.activeAnswer == nil else { return }
+        guard isFollowingLive else { return }
         // Not animated: captions update too often, and overlapping scrolls make the text shake.
         proxy.scrollTo(Self.liveSubtitleID, anchor: .bottom)
     }

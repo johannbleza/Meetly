@@ -174,7 +174,8 @@ struct NotchOverlayView: View {
         case .captions: max(notch + 2 * 138, 460)
         case .idlePrompt: max(notch + 2 * 130, 460)
         case .expanded: max(notch + 2 * 168, 520)
-        case .answer: max(notch + 2 * 178, 540)
+        // The transcript and the chat side by side, so an answer never covers the captions.
+        case .answer: max(notch + 2 * 270, 740)
         case .dropTray: model.dropStage == .over ? max(notch + 2 * 168, 520) : max(notch + 2 * 130, 440)
         }
         return width + 40 * model.absorbPulse
@@ -355,16 +356,12 @@ struct NotchOverlayView: View {
             .transition(Self.contentTransition)
         case .answer:
             VStack(alignment: .leading, spacing: 10) {
-                answerBody
-                // The answer stays on top; the transcript under it drags open like the hover state.
-                Rectangle()
-                    .fill(.white.opacity(0.1))
-                    .frame(height: 1)
-                transcriptArea(previousLineSlots: 1)
-                // Follow-ups are asked at the bottom, under the transcript, until the field is
-                // cancelled or the answer is closed.
-                if model.isComposing {
-                    composer
+                // The transcript keeps going on the left, and drags open like the hover state;
+                // the chat is beside it, with follow-ups asked under the answer.
+                HStack(alignment: .top, spacing: 15) {
+                    transcriptArea(previousLineSlots: 3)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                    chatColumn
                 }
                 countdownRow
                 grabber
@@ -625,6 +622,42 @@ struct NotchOverlayView: View {
     private var priorConversation: [ChatMessage] {
         let messages = sessionManager.overlayQAMessages
         return Array(messages.dropLast(sessionManager.isAwaitingAnswer ? 1 : 2))
+    }
+
+    static let chatColumnWidth: CGFloat = 300
+
+    private var chatColumn: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            answerBody
+            if model.isComposing {
+                composer
+            } else {
+                Button(action: startQuestion) {
+                    HStack(spacing: 7) {
+                        Image(systemName: "text.bubble")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("Ask a follow-up…")
+                            .font(.system(size: 12))
+                        Spacer(minLength: 0)
+                    }
+                    .foregroundStyle(.white.opacity(0.45))
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
+                    .background(.white.opacity(0.07), in: Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(NotchPressStyle())
+                .disabled(sessionManager.isAwaitingAnswer)
+                .transition(.opacity)
+            }
+        }
+        .frame(width: Self.chatColumnWidth, alignment: .topLeading)
+        .overlay(alignment: .leading) {
+            Rectangle()
+                .fill(.white.opacity(0.1))
+                .frame(width: 1)
+                .offset(x: -8)
+        }
     }
 
     private var answerBody: some View {
