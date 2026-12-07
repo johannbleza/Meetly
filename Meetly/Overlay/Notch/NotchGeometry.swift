@@ -9,7 +9,7 @@ struct NotchMetrics: Equatable {
 
     /// The panel is a fixed transparent canvas: big enough for the tallest notch state plus a
     /// pull, so it never has to resize. Only the drawn shape changes size.
-    static let canvasSize = CGSize(width: 680, height: 820)
+    static let canvasSize = CGSize(width: 820, height: 820)
 
     var centerX: CGFloat {
         screenFrame.midX

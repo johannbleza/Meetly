@@ -132,11 +132,16 @@ enum GenieMesh {
     /// (the floating overlay) funnels only its visible part, and the empty rest is folded flat
     /// under it, so the timing follows what you can see. Rows that start above the mouth (a
     /// window carried up into the notch) start on the mouth line, under the notch.
+    ///
+    /// `contentX` does the same sideways: the span of the window, from its left, that's drawn
+    /// (the floating overlay's canvas is wider than its panel, to leave room for the chat
+    /// beside it). The funnel narrows from that span, and the empty sides fold flat onto it.
     static func points(
         window: CGRect,
         target: GenieTarget,
         progress: CGFloat,
-        contentHeight: CGFloat? = nil
+        contentHeight: CGFloat? = nil,
+        contentX: ClosedRange<CGFloat>? = nil
     ) -> [WindowWarp.Point] {
         let (bend, slide) = phases(progress)
         let content = min(max(contentHeight ?? window.height, 1), window.height)
@@ -145,6 +150,14 @@ enum GenieMesh {
         let span = max(window.minY + content - target.y, 1)
         let mouthLeft = target.centerX - target.width / 2
         let mouthRight = target.centerX + target.width / 2
+        let drawnLeft = min(max(contentX?.lowerBound ?? 0, 0), window.width - 1)
+        let drawnRight = min(max(contentX?.upperBound ?? window.width, drawnLeft + 1), window.width)
+        let leftSpare = drawnLeft > 0.5
+        let rightSpare = drawnRight < window.width - 0.5
+        let firstColumn = leftSpare ? 1 : 0
+        let lastColumn = rightSpare ? columns - 2 : columns - 1
+        let contentMinX = window.minX + drawnLeft
+        let contentMaxX = window.minX + drawnRight
         var mesh: [WindowWarp.Point] = []
         mesh.reserveCapacity(columns * rows)
         for row in 0..<rows {
@@ -157,14 +170,23 @@ enum GenieMesh {
             let y = target.y + u * span
             // The funnel's S-curve: mouth width up top, the window's width at the bottom.
             let e = OverlayPhysics.smoothstep(0, 1, u)
-            let funnelLeft = mouthLeft + (window.minX - mouthLeft) * e
-            let funnelRight = mouthRight + (window.maxX - mouthRight) * e
-            let left = window.minX + (funnelLeft - window.minX) * bend
-            let right = window.maxX + (funnelRight - window.maxX) * bend
+            let funnelLeft = mouthLeft + (contentMinX - mouthLeft) * e
+            let funnelRight = mouthRight + (contentMaxX - mouthRight) * e
+            let left = contentMinX + (funnelLeft - contentMinX) * bend
+            let right = contentMaxX + (funnelRight - contentMaxX) * bend
             for column in 0..<columns {
-                let c = CGFloat(column) / CGFloat(columns - 1)
+                // Spare columns sit on the window's edges and fold onto the drawn span's.
+                let drawnColumn = min(max(column, firstColumn), lastColumn)
+                let c = CGFloat(drawnColumn - firstColumn) / CGFloat(lastColumn - firstColumn)
+                let localX: CGFloat = if column < firstColumn {
+                    0
+                } else if column > lastColumn {
+                    window.width
+                } else {
+                    drawnLeft + (drawnRight - drawnLeft) * c
+                }
                 mesh.append(WindowWarp.Point(
-                    local: CGPoint(x: window.width * c, y: localY),
+                    local: CGPoint(x: localX, y: localY),
                     global: CGPoint(x: left + (right - left) * c, y: y)
                 ))
             }
@@ -203,6 +225,8 @@ final class WindowGenieController: NSObject {
     private var runSpring: LiquidSpring.Params
     /// How much of the window, from its top, is drawn (nil: all of it). Read every frame.
     var contentHeight: (() -> CGFloat?)?
+    /// The span of the window, from its left, that's drawn (nil: all of it). Read every frame.
+    var contentX: (() -> ClosedRange<CGFloat>?)?
     /// Above the menu bar, so the funnel crosses it cleanly, and under the notch (+3), which
     /// hides the mouth.
     private static let level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 2)
@@ -333,7 +357,7 @@ final class WindowGenieController: NSObject {
         if start > 0 {
             window.orderFront(nil)
         }
-        let mesh = GenieMesh.points(window: frame, target: target, progress: start, contentHeight: content)
+        let mesh = GenieMesh.points(window: frame, target: target, progress: start, contentHeight: content, contentX: contentX?())
         guard WindowWarp.set(window, columns: GenieMesh.columns, rows: GenieMesh.rows, mesh: mesh) else {
             if start > 0 {
                 window.orderOut(nil)
@@ -408,7 +432,7 @@ final class WindowGenieController: NSObject {
         // Read again every frame, in case the window is moved while it runs. (The tear-off, which
         // pours the overlay out under a moving pointer, has its own driver: `NotchTearOff`.)
         frame = WindowWarp.globalRect(window.frame)
-        let mesh = GenieMesh.points(window: frame, target: target, progress: g, contentHeight: contentHeight?())
+        let mesh = GenieMesh.points(window: frame, target: target, progress: g, contentHeight: contentHeight?(), contentX: contentX?())
         let isWarped = WindowWarp.set(window, columns: GenieMesh.columns, rows: GenieMesh.rows, mesh: mesh)
         kick.frame(window, progress: g)
         onProgress?(direction, g, GenieMesh.phases(g).slide)

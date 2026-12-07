@@ -3,6 +3,15 @@ import SwiftUI
 enum OverlayGlassStyle {
     static let cornerRadius: CGFloat = 14
     static let panelWidth: CGFloat = 420
+    /// The AI chat opens beside the panel, so it never covers the transcript.
+    static let sidebarWidth: CGFloat = 340
+    static let sidebarGap: CGFloat = 8
+    /// The window: the panel in the middle, with room for the chat on either side of it (it
+    /// opens on whichever side has room on screen). Centered, so the canvas's middle is the
+    /// panel's.
+    static let canvasWidth: CGFloat = panelWidth + 2 * (sidebarGap + sidebarWidth)
+    /// The tallest the chat grows to before it scrolls.
+    static let sidebarMaxHeight: CGFloat = 520
     static let panelMinHeight: CGFloat = 280
     static let panelAbsoluteMinHeight: CGFloat = 180
     static let panelIdleMinHeight: CGFloat = 150
@@ -12,8 +21,6 @@ enum OverlayGlassStyle {
 
     /// Content area while listening or waiting on an answer.
     static let contentMaxHeightListening: CGFloat = 80
-    /// Upper bound for the content area once an answer is visible.
-    static let contentMaxHeightAnswer: CGFloat = 360
 
     static let resizeHandleHeight: CGFloat = 14
     static let contentMinResizeHeight: CGFloat = contentMaxHeightListening
@@ -26,15 +33,6 @@ enum OverlayGlassStyle {
 
     static func clampContentHeight(_ height: CGFloat) -> CGFloat {
         min(max(height, contentMinResizeHeight), contentMaxResizeHeight)
-    }
-
-    /// Target content-area height for an AI answer, grown from the listening size.
-    static func answerContentHeight(measured: CGFloat) -> CGFloat {
-        let ideal = measured > 0 ? measured : contentMaxHeightListening
-        return min(
-            max(ideal, contentMaxHeightListening),
-            contentMaxHeightAnswer
-        )
     }
 
     /// Fixed dark fill so the panel stays consistent on light and colorful desktops.
