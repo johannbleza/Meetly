@@ -5,7 +5,7 @@ import SwiftData
 /// meetings that best match the question's words (newer first among equals), each with its
 /// summary, decisions, open questions and action items, and for the best matches the transcript
 /// lines around each match. It's all meeting content, so it goes to the AI exactly where a single
-/// meeting's transcript does, under the same untrusted-transcript rules and tool limits.
+/// meeting's transcript does, under the same untrusted-transcript rules.
 enum LibraryContextBuilder {
     struct Result {
         let text: String
@@ -141,9 +141,8 @@ final class LibraryQuestionController {
         answer = ""
         errorMessage = nil
         isAnswering = true
-        // Apple Intelligence reads about 12,000 characters; the command-line tools much more.
-        let budget = aiService.provider.cliAgent == nil ? 11_000 : 80_000
-        let context = LibraryContextBuilder.build(question: trimmed, sessions: sessions, budget: budget)
+        // Apple Intelligence reads about 12,000 characters.
+        let context = LibraryContextBuilder.build(question: trimmed, sessions: sessions, budget: 11_000)
         sourceIDs = context.sources.map(\.id)
         task = Task {
             defer { isAnswering = false }

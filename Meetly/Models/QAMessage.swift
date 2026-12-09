@@ -9,7 +9,8 @@ final class QAMessage {
     var timestamp: Date
     /// "question" or "answer".
     var roleRaw: String
-    /// Images attached to the question. Only the count is kept, not the image data.
+    /// Images attached to the question by earlier versions (only the count was kept). Nothing
+    /// writes it now; the field stays so the store doesn't migrate.
     var imageCount: Int?
     var session: MeetingSession?
 
@@ -22,14 +23,12 @@ final class QAMessage {
         text: String,
         timestamp: Date = .now,
         isQuestion: Bool,
-        imageCount: Int? = nil,
         session: MeetingSession? = nil
     ) {
         self.id = id
         self.text = text
         self.timestamp = timestamp
         self.roleRaw = isQuestion ? Self.questionRole : Self.answerRole
-        self.imageCount = imageCount
         self.session = session
     }
 
@@ -56,7 +55,6 @@ extension MeetingSession {
     func appendQAExchange(
         question: String,
         askedAt: Date,
-        imageCount: Int = 0,
         answer: String,
         context: ModelContext?
     ) {
@@ -65,8 +63,7 @@ extension MeetingSession {
         let questionMessage = QAMessage(
             text: question,
             timestamp: askedAt,
-            isQuestion: true,
-            imageCount: imageCount > 0 ? imageCount : nil
+            isQuestion: true
         )
         // Keep the answer strictly after the question so sorting by time keeps them paired.
         let answerMessage = QAMessage(

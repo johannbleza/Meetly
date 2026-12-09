@@ -1,10 +1,11 @@
 import AppKit
 import AVFoundation
 import EventKit
+import Speech
 import SwiftUI
 
-/// The first-run setup, in its own window: what Meets does, the microphone, an AI to write
-/// summaries, and the transcription model. Opens by itself on a first launch with an empty
+/// The first-run setup, in its own window: what Meets does, permissions, Apple Intelligence,
+/// and the speech model. Opens by itself on a first launch with an empty
 /// library (`SetupState`), and again from Settings ▸ General or the menu bar.
 struct SetupView: View {
     enum Step: Int, CaseIterable {
@@ -71,8 +72,8 @@ struct SetupView: View {
             title("Welcome to Meets", "Live captions during your calls, then a summary, action items and answers about what was said.")
             VStack(alignment: .leading, spacing: 12) {
                 point("lock", "Recordings, transcripts and summaries stay on this Mac. Nothing syncs to a cloud.")
-                point("waveform", "Speech is transcribed on this Mac, by Whisper or Apple's speech recognizer.")
-                point("sparkles", "Summaries come from your own Claude or Codex subscription through their command-line tools, or from Apple Intelligence on this Mac.")
+                point("waveform", "Speech is transcribed on this Mac by Apple's speech recognizer.")
+                point("sparkles", "Summaries and answers come from Apple Intelligence, also on this Mac.")
             }
             Text("Setup takes a minute. You can change any of it later in Settings.")
                 .font(.system(size: 12))
@@ -90,6 +91,15 @@ struct SetupView: View {
                 ) {
                     if checks.microphone != .authorized {
                         actionButton(checks.microphone == .notDetermined ? "Allow" : "Open Settings", checks.requestMicrophone)
+                    }
+                }
+                Divider()
+                row(
+                    "waveform", "Speech recognition", "To turn what's said into text, on this Mac.",
+                    status: speechStatus
+                ) {
+                    if checks.speech != .authorized {
+                        actionButton(checks.speech == .notDetermined ? "Allow" : "Open Settings", checks.requestSpeech)
                     }
                 }
                 Divider()
@@ -112,67 +122,54 @@ struct SetupView: View {
 
     private var ai: some View {
         VStack(alignment: .leading, spacing: 18) {
-            title("AI for summaries and questions", "Install and sign in to one of these in Terminal. Meets uses your subscription, never an API key.")
+            title("Apple Intelligence", "Writes summaries and action items, and answers questions about your meetings. It runs on this Mac, so nothing is sent anywhere.")
             card {
-                ForEach(Array(CLIAgent.allCases.enumerated()), id: \.element) { index, agent in
-                    if index > 0 { Divider() }
-                    toolRow(agent)
-                }
-                Divider()
                 row(
-                    "apple.logo", "Apple Intelligence", checks.appleIntelligenceMessage ?? "On this Mac, no sign-in. Shorter summaries, and it can't read images or attached files.",
-                    status: checks.appleIntelligenceMessage == nil ? .ready("Available") : .missing("Not available")
+                    "apple.intelligence", "Apple Intelligence",
+                    checks.appleIntelligenceMessage ?? "Ready on this Mac.",
+                    status: checks.hasAI ? .ready("Available") : .missing("Not available")
                 ) { EmptyView() }
             }
-            HStack(spacing: 10) {
-                Button {
-                    Task { await checks.refresh() }
-                } label: {
-                    Label("Check Again", systemImage: "arrow.clockwise")
-                }
-                .disabled(checks.isChecking)
-                if checks.isChecking {
-                    ProgressView().controlSize(.small)
-                }
-                Spacer()
-                Text("Selected in Settings: \(AppSettings.aiProvider.label)")
+            if !checks.hasAI {
+                Text("Meets still records and transcribes without it. Summaries can be written later, from a meeting's page.")
                     .font(.system(size: 12))
                     .foregroundStyle(AppTheme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            checkAgainButton
         }
     }
 
     private var transcription: some View {
-        let store = WhisperModelStore.shared
-        let speakers = SpeakerModelStore.shared
-        let model = AppSettings.whisperModel
-        let usesWhisper = AppSettings.transcriptionEngine == .whisper
-        return VStack(alignment: .leading, spacing: 18) {
-            title("Transcription", "Whisper runs on this Mac and needs its model downloaded once. Apple's recognizer needs nothing.")
+        VStack(alignment: .leading, spacing: 18) {
+            title("Transcription", "Apple's speech recognizer runs on this Mac. It needs the model for your language once.")
             card {
-                if usesWhisper {
-                    row(
-                        "waveform", "Whisper \(model.label.components(separatedBy: ":").first ?? model.rawValue)",
-                        store.lastError ?? whisperDetail(store, model),
-                        status: store.isInstalled(model) ? .ready("Downloaded") : (store.installingModel == model ? .working : .missing("Not downloaded"))
-                    ) {
-                        if !store.isInstalled(model), store.installingModel != model {
-                            actionButton("Download") { store.install(model) }
-                        }
-                    }
-                } else {
-                    row("waveform", "Apple Speech", "Selected in Settings. Nothing to download.", status: .ready("Ready")) { EmptyView() }
-                }
-                Divider()
                 row(
-                    "person.2", "Telling speakers apart (optional)",
-                    speakers.lastError ?? (speakers.isInstalling ? "Downloading… \(Int(speakers.downloadFraction * 100))%" : "After a call, numbers the other voices: Speaker 1, Speaker 2. About 11 MB."),
-                    status: speakers.isInstalled ? .ready("Downloaded") : (speakers.isInstalling ? .working : nil)
+                    "waveform", checks.speechLanguage.map { "Speech model: \($0)" } ?? "Speech model",
+                    speechModelDetail,
+                    status: speechModelStatus
                 ) {
-                    if !speakers.isInstalled, !speakers.isInstalling {
-                        actionButton("Download") { speakers.install() }
+                    if checks.speechModel == .notDownloaded {
+                        actionButton("Download") { checks.downloadSpeechModel() }
                     }
                 }
+            }
+            Text("Change the language in Settings ▸ Transcription.")
+                .font(.system(size: 12))
+                .foregroundStyle(AppTheme.textSecondary)
+        }
+    }
+
+    private var checkAgainButton: some View {
+        HStack(spacing: 10) {
+            Button {
+                Task { await checks.refresh() }
+            } label: {
+                Label("Check Again", systemImage: "arrow.clockwise")
+            }
+            .disabled(checks.isChecking)
+            if checks.isChecking {
+                ProgressView().controlSize(.small)
             }
         }
     }
@@ -183,9 +180,11 @@ struct SetupView: View {
             card {
                 summaryRow("Microphone", checks.microphone == .authorized ? "Allowed" : "macOS will ask when you record", ok: checks.microphone == .authorized)
                 Divider()
-                summaryRow("AI", aiSummary, ok: checks.hasAI)
+                summaryRow("Speech recognition", checks.speech == .authorized ? "Allowed" : "macOS will ask when you record", ok: checks.speech == .authorized)
                 Divider()
-                summaryRow("Transcription", transcriptionSummary, ok: transcriptionReady)
+                summaryRow("Apple Intelligence", checks.hasAI ? "Available" : "Not available: summaries wait until it is", ok: checks.hasAI)
+                Divider()
+                summaryRow("Speech model", checks.speechModel == .ready ? "Downloaded" : "Downloads when you first record", ok: checks.speechModel == .ready)
             }
             VStack(alignment: .leading, spacing: 8) {
                 point("record.circle", "Click Record, or let Meets offer to when a call starts.")
@@ -258,33 +257,31 @@ struct SetupView: View {
         }
     }
 
-    private func whisperDetail(_ store: WhisperModelStore, _ model: WhisperModel) -> String {
-        guard store.installingModel == model else {
-            return store.isInstalled(model) ? "Ready on this Mac." : "Downloaded from Hugging Face once, then used offline."
-        }
-        switch store.installPhase {
-        case .downloading(let fraction): return "Downloading… \(Int(fraction * 100))%"
-        case .optimizing: return "Preparing for this Mac…"
-        case nil: return "Starting…"
+    private var speechStatus: RowStatus {
+        switch checks.speech {
+        case .authorized: .ready("Allowed")
+        case .notDetermined: .missing("Not asked yet")
+        default: .blocked("Turned off")
         }
     }
 
-    private var aiSummary: String {
-        let provider = AppSettings.aiProvider
-        let selectedReady = provider.cliAgent.map { checks.readyTools.contains($0) } ?? (checks.appleIntelligenceMessage == nil)
-        if selectedReady { return provider.label }
-        if let tool = checks.readyTools.first { return "\(tool.productName) (choose it in Settings ▸ AI)" }
-        if checks.appleIntelligenceMessage == nil { return "Apple Intelligence (choose it in Settings ▸ AI)" }
-        return "Not set up yet: summaries wait until one is"
+    private var speechModelStatus: RowStatus {
+        switch checks.speechModel {
+        case .checking, .downloading: .working
+        case .notDownloaded: .missing("Not downloaded")
+        case .ready: .ready("Downloaded")
+        case .failed: .blocked("Unavailable")
+        }
     }
 
-    private var transcriptionReady: Bool {
-        AppSettings.transcriptionEngine != .whisper || WhisperModelStore.shared.isInstalled(AppSettings.whisperModel)
-    }
-
-    private var transcriptionSummary: String {
-        guard AppSettings.transcriptionEngine == .whisper else { return "Apple Speech" }
-        return transcriptionReady ? "Whisper, downloaded" : "Apple Speech until Whisper is downloaded"
+    private var speechModelDetail: String {
+        switch checks.speechModel {
+        case .checking: "Checking…"
+        case .notDownloaded: "Downloaded from Apple once, then used offline."
+        case .downloading: "Downloading…"
+        case .ready: "Ready on this Mac."
+        case .failed(let message): message
+        }
     }
 
     // MARK: Pieces
@@ -294,36 +291,6 @@ struct SetupView: View {
         case missing(String)
         case blocked(String)
         case working
-    }
-
-    private func toolRow(_ agent: CLIAgent) -> some View {
-        let status = checks.tools[agent] ?? .checking
-        let detail: String
-        let rowStatus: RowStatus
-        var command: String?
-        switch status {
-        case .checking:
-            detail = "Checking…"
-            rowStatus = .working
-        case .notInstalled:
-            detail = "Install it in Terminal:"
-            rowStatus = .missing("Not installed")
-            command = agent.installCommand
-        case .signedOut:
-            detail = "Sign in, in Terminal:"
-            rowStatus = .missing("Not signed in")
-            command = agent.signInCommand
-        case .ready:
-            detail = "Installed and signed in."
-            rowStatus = .ready("Ready")
-        }
-        return VStack(alignment: .leading, spacing: 8) {
-            row(agent == .claude ? "asterisk" : "chevron.left.forwardslash.chevron.right", agent.productName, detail, status: rowStatus) { EmptyView() }
-            if let command {
-                CopyableCommand(command: command)
-                    .padding(.leading, 30)
-            }
-        }
     }
 
     private func title(_ text: String, _ subtitle: String) -> some View {
@@ -434,31 +401,4 @@ struct SetupView: View {
         }
     }
     #endif
-}
-
-/// A Terminal command with a button that copies it.
-private struct CopyableCommand: View {
-    let command: String
-    @State private var copied = false
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Text(command)
-                .font(.system(size: 11.5, design: .monospaced))
-                .foregroundStyle(AppTheme.textPrimary)
-                .textSelection(.enabled)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            Spacer(minLength: 6)
-            Button(copied ? "Copied" : "Copy") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(command, forType: .string)
-                copied = true
-            }
-            .controlSize(.small)
-        }
-        .padding(.horizontal, 10)
-        .frame(height: 30)
-        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(AppTheme.bgInput))
-    }
 }

@@ -7,7 +7,6 @@ enum HotKeyAction: String, CaseIterable, Identifiable {
     case toggleOverlay
     case toggleRecording
     case pauseRecording
-    case addBookmark
     case answerQuestion
 
     var id: String { rawValue }
@@ -17,8 +16,7 @@ enum HotKeyAction: String, CaseIterable, Identifiable {
         case .toggleOverlay: "Show or hide the overlay"
         case .toggleRecording: "Start or stop recording"
         case .pauseRecording: "Pause or resume recording"
-        case .addBookmark: "Bookmark this moment of the call"
-        case .answerQuestion: "Answer the question you were just asked"
+        case .answerQuestion: "Help me now: answer their question, or suggest what to say"
         }
     }
 
@@ -27,7 +25,7 @@ enum HotKeyAction: String, CaseIterable, Identifiable {
     var defaultCombo: HotKeyCombo? {
         switch self {
         case .toggleOverlay: HotKeyCombo(keyCode: UInt32(kVK_ANSI_Backslash), modifiers: UInt32(cmdKey), keyName: "\\")
-        case .toggleRecording, .pauseRecording, .addBookmark, .answerQuestion: nil
+        case .toggleRecording, .pauseRecording, .answerQuestion: nil
         }
     }
 
@@ -211,10 +209,9 @@ final class GlobalHotKeys {
                 case .summarizing: break
                 }
             }
-        case .addBookmark:
-            sessionManager.addBookmark()
         case .answerQuestion:
-            Task { await sessionManager.answerAskedQuestion() }
+            // Raw value kept so a key already saved for "answer the question" still works.
+            Task { await sessionManager.helpMeNow() }
         case .pauseRecording:
             Task {
                 switch sessionManager.state {

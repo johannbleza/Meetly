@@ -3,22 +3,22 @@ import SwiftUI
 
 struct OverlayView: View {
     @Bindable var sessionManager: SessionManager
-    /// Set by `OverlayPanelController` for the tear-off and dock animations.
+    /// Drawn in the meeting window (`MeetingWindowController`): the same pieces in one column
+    /// that fills a real window, instead of the floating panel.
+    var isWindow = false
+    /// Set by `OverlayPanelController`: what the window needs measured, and the panel width.
     @Environment(OverlayMotion.self) private var motion: OverlayMotion?
     @State private var questionText = ""
     @State private var isShowingSettings = false
     /// Something is being dragged over the panel.
-    @State private var isDropTargeted = false
-    /// The question field stays folded into the "Ask" chip until clicked, like the notch.
+    /// The question field stays folded into the "Ask" chip until clicked.
     @State private var isComposing = false
     @State private var isFollowingLive = true
     @State private var scrollDistanceFromBottom: CGFloat = 0
+    @AppStorage(AppSettings.overlayTextScaleKey) private var textScale = 1.0
     @State private var preferredContentHeight = OverlayGlassStyle.clampContentHeight(
         CGFloat(AppSettings.overlayContentHeight)
     )
-    /// The transcript panel's drawn height, which the chat beside it matches.
-    @State private var meetingPanelHeight: CGFloat = 0
-    @State private var sidebarHeight: CGFloat = 0
 
     private static let liveSubtitleID = "live-subtitle"
     private static let scrollBottomThreshold: CGFloat = 20
@@ -30,31 +30,33 @@ struct OverlayView: View {
             || sessionManager.activeQuestion != nil
     }
 
-    /// The chat opens beside the panel, so the transcript stays in view under an answer.
-    private var showsSidebar: Bool {
+    /// The answer card leads the panel (answer first), above the captions.
+    private var showsAnswerCard: Bool {
         hasQuestionContext && !isFolded
     }
 
-    private var sidebarEdge: HorizontalEdge {
-        motion?.sidebarEdge ?? .trailing
-    }
-
-    /// The transcript area's height, as the user last dragged it.
+    /// The transcript area's height, as the user last dragged it. Held lower under an answer,
+    /// so the card, the captions and the controls still fit the window's fixed canvas.
     private var scrollAreaHeight: CGFloat {
-        OverlayGlassStyle.clampContentHeight(preferredContentHeight)
+        let height = OverlayGlassStyle.clampContentHeight(preferredContentHeight)
+        return showsAnswerCard ? min(height, OverlayGlassStyle.contentMaxHeightUnderAnswer) : height
     }
 
-    /// What's drawn across the canvas, for the genie: the panel in the middle, and the chat on
-    /// one side of it when it's open. Padded for the shadow.
+    private var showsMeetingLayout: Bool {
+        sessionManager.isMeetingActive
+    }
+
+    /// The meeting panel's width, as the user last dragged its sides. The idle prompt keeps
+    /// the default width.
+    private var meetingPanelWidth: CGFloat {
+        motion?.panelWidth ?? OverlayGlassStyle.panelWidth
+    }
+
+    /// What's drawn across the canvas: the panel in the middle. Padded for the shadow.
     private var drawnSpan: ClosedRange<CGFloat> {
-        let inset = (OverlayGlassStyle.canvasWidth - OverlayGlassStyle.panelWidth) / 2
-        var left = inset
-        var right = inset + OverlayGlassStyle.panelWidth
-        if showsSidebar, sessionManager.isMeetingActive || motion?.holdsMeetingLayout == true {
-            let room = OverlayGlassStyle.sidebarGap + OverlayGlassStyle.sidebarWidth
-            if sidebarEdge == .trailing { right += room } else { left -= room }
-        }
-        return (left - 20)...(right + 20)
+        let width = showsMeetingLayout ? meetingPanelWidth : OverlayGlassStyle.panelWidth
+        let inset = (OverlayGlassStyle.canvasWidth - width) / 2
+        return (inset - 20)...(inset + width + 20)
     }
 
     private var isFolded: Bool {
@@ -63,7 +65,9 @@ struct OverlayView: View {
 
     var body: some View {
         Group {
-            if sessionManager.isMeetingActive || motion?.holdsMeetingLayout == true {
+            if isWindow {
+                windowLayout
+            } else if showsMeetingLayout {
                 meetingOverlay
             } else {
                 idleOverlay
@@ -74,20 +78,18 @@ struct OverlayView: View {
         }
     }
 
-    /// Same prompt as the notch's idle state, on the floating panel. The whole panel drags it.
+    /// The prompt before a meeting. The whole panel drags it.
     private var idleOverlay: some View {
         OverlayIdlePrompt(sessionManager: sessionManager)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
+            .padding(.leading, 14)
+            .padding(.trailing, 10)
+            .padding(.vertical, 10)
             .background {
                 OverlayWindowDragRegion()
             }
             .frame(width: OverlayGlassStyle.panelWidth)
             .fixedSize(horizontal: false, vertical: true)
             .overlayGlassPanel(cornerRadius: Self.idleCornerRadius)
-            .modifier(dropTarget(cornerRadius: Self.idleCornerRadius))
-            .overlayMotionChrome(motion, cornerRadius: Self.idleCornerRadius)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { motion?.panelHeight = $0 }
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
                 motion?.hitRects = ["panel": frame]
             }
@@ -95,8 +97,8 @@ struct OverlayView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
-    /// Rounder than the meeting panel, like the bottom of the notch it came out of.
-    private static let idleCornerRadius: CGFloat = 20
+    /// Rounder than the meeting panel.
+    private static let idleCornerRadius: CGFloat = 18
 
     private var meetingOverlay: some View {
         VStack(spacing: 0) {
@@ -104,90 +106,126 @@ struct OverlayView: View {
                 sessionManager: sessionManager,
                 isShowingSettings: $isShowingSettings,
                 isFolded: isFolded,
-                onShowHistory: openComposerForFollowUp
+                onShowHistory: openComposerForFollowUp,
+                onResetSize: resetPanelSize
             )
 
             // Outside the foldable area so the countdown stays visible when folded.
-            if let deadline = sessionManager.autoStopDeadline {
-                autoStopBanner(deadline: deadline, reason: "Call ended.") {
-                    sessionManager.keepRecordingAfterCallEnded()
-                }
-            } else if let deadline = sessionManager.idleStopDeadline {
-                autoStopBanner(deadline: deadline, reason: "No speech heard.") {
-                    sessionManager.keepRecordingDespiteSilence()
-                }
-            }
+            stopBanners
 
             VStack(spacing: 0) {
                 Divider().opacity(0.25)
+                // Answer first: the AI's latest help leads, the captions follow under it.
+                if showsAnswerCard {
+                    // Its own raised card, so the transcript under it never reads as more answer.
+                    OverlayAnswerCard(
+                        sessionManager: sessionManager,
+                        maxAnswerHeight: OverlayGlassStyle.answerMaxHeight,
+                        onClose: closeAnswer
+                    )
+                    .padding(.horizontal, 10)
+                    .padding(.top, 10)
+                    .padding(.bottom, 2)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                }
                 contentArea
-                Divider().opacity(0.15)
-                askedQuestionRow
-                // Once a chat is open, the question field moves into it, beside the panel.
-                if isComposing, !hasQuestionContext {
+                    .frame(height: scrollAreaHeight)
+                // One bar; clicking its field opens the question field in its place, which stays
+                // open for follow-ups until it's cancelled.
+                if isComposing {
                     questionInputBar
-                        .padding(.top, 2)
                         .layoutPriority(1)
                         .transition(.opacity)
                 } else {
-                    actionRow
+                    assistBar
                         .transition(.opacity)
-                }
-
-                if !isFolded {
-                    OverlayResizeHandle(
-                        currentHeight: { scrollAreaHeight },
-                        onHeightChange: { newHeight in
-                            preferredContentHeight = newHeight
-                            AppSettings.overlayContentHeight = Double(newHeight)
-                        }
-                    )
-                    .frame(maxWidth: .infinity)
-                    .frame(height: OverlayGlassStyle.resizeHandleHeight)
-                    .contentShape(Rectangle())
                 }
             }
             .frame(maxHeight: isFolded ? 0 : nil, alignment: .top)
             .clipped()
             .allowsHitTesting(!isFolded)
         }
-        .frame(width: OverlayGlassStyle.panelWidth, alignment: .top)
+        .frame(width: meetingPanelWidth, alignment: .top)
         .fixedSize(horizontal: false, vertical: true)
         .overlayGlassPanel()
-        .modifier(dropTarget(cornerRadius: OverlayGlassStyle.cornerRadius))
-        .overlayMotionChrome(motion)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { meetingPanelHeight = $0 }
+        // Resized like a window, by its sides, bottom and bottom corners; no visible handle.
+        .overlayResizeEdges(
+            isHeightResizable: !isFolded,
+            currentSize: { CGSize(width: meetingPanelWidth, height: scrollAreaHeight) },
+            onResize: resizePanel,
+            onReset: resetPanelSize
+        )
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
-            motion?.hitRects["panel"] = frame
-        }
-        .overlay(alignment: .topTrailing) { chatDrawer(on: .trailing) }
-        .overlay(alignment: .topLeading) { chatDrawer(on: .leading) }
-        .onChange(of: max(meetingPanelHeight, showsSidebar ? sidebarHeight : 0), initial: true) { _, height in
-            motion?.panelHeight = height
+            motion?.hitRects = ["panel": frame]
         }
         .shadow(color: .black.opacity(0.12), radius: 16, y: 6)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .onAppear {
-            OverlayPanelController.shared.setImagePasteHandler { [sessionManager] in
-                guard !sessionManager.isAwaitingAnswer, sessionManager.isMeetingActive else { return }
-                let attachments = ClipboardImageReader.readImages()
-                guard !attachments.isEmpty else { return }
-                withAnimation(AttachmentMotion.pop) {
-                    sessionManager.pendingQuestionImages.append(contentsOf: attachments)
-                    isComposing = true
-                }
-            }
-        }
         .onChange(of: sessionManager.composeRequest) {
             if !isComposing { questionText = "" }
             withAnimation(OverlayGlassStyle.resizeAnimation) { isComposing = true }
         }
+        .onChange(of: sessionManager.overlaySizeResetRequest) { resetPanelSize() }
         .animation(OverlayGlassStyle.resizeAnimation, value: isFolded)
         .animation(OverlayGlassStyle.resizeAnimation, value: isComposing)
-        .animation(OverlayPhysics.Springs.content, value: showsSidebar)
-        .animation(OverlayPhysics.Springs.content, value: sidebarEdge)
+        .animation(OverlayPhysics.Springs.content, value: showsAnswerCard)
         .animation(OverlayGlassStyle.resizeAnimation, value: scrollAreaHeight)
-        .animation(OverlayGlassStyle.resizeAnimation, value: sessionManager.pendingQuestionImages.map(\.id))
+    }
+
+    /// The meeting window: the toolbar beside the traffic lights, then the overlay's column
+    /// (answer card, transcript, ask bar) at a readable width, centered, filling the height.
+    /// Never folds; the transcript takes whatever height is left.
+    private var windowLayout: some View {
+        // The toolbar is the window's own (`MeetingWindowController`); this starts under it.
+        VStack(spacing: 0) {
+            Divider().opacity(0.25)
+            stopBanners
+            VStack(spacing: 0) {
+                if hasQuestionContext {
+                    OverlayAnswerCard(
+                        sessionManager: sessionManager,
+                        maxAnswerHeight: MeetingWindowStyle.answerMaxHeight,
+                        onClose: closeAnswer,
+                        answerFontSize: MeetingWindowStyle.answerFontSize
+                    )
+                    .padding(.horizontal, 12)
+                    .padding(.top, 14)
+                    .padding(.bottom, 2)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                }
+                contentArea
+                    .frame(maxHeight: .infinity)
+                if isComposing {
+                    questionInputBar
+                        .layoutPriority(1)
+                        .transition(.opacity)
+                } else {
+                    assistBar
+                        .transition(.opacity)
+                }
+            }
+            .frame(maxWidth: MeetingWindowStyle.columnMaxWidth)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(Color(nsColor: MeetingWindowStyle.background).ignoresSafeArea())
+        .onChange(of: sessionManager.composeRequest) {
+            if !isComposing { questionText = "" }
+            withAnimation(OverlayGlassStyle.resizeAnimation) { isComposing = true }
+        }
+        .animation(OverlayGlassStyle.resizeAnimation, value: isComposing)
+        .animation(OverlayPhysics.Springs.content, value: hasQuestionContext)
+    }
+
+    @ViewBuilder
+    private var stopBanners: some View {
+        if let deadline = sessionManager.autoStopDeadline {
+            autoStopBanner(deadline: deadline, reason: "Call ended.") {
+                sessionManager.keepRecordingAfterCallEnded()
+            }
+        } else if let deadline = sessionManager.idleStopDeadline {
+            autoStopBanner(deadline: deadline, reason: "No speech heard.") {
+                sessionManager.keepRecordingDespiteSilence()
+            }
+        }
     }
 
     private func autoStopBanner(
@@ -217,46 +255,13 @@ struct OverlayView: View {
     private var questionInputBar: some View {
         OverlayInputBar(
             text: $questionText,
-            pendingImages: $sessionManager.pendingQuestionImages,
             isDisabled: !sessionManager.isMeetingActive,
             isSendBlocked: sessionManager.isAwaitingAnswer,
-            contextItems: sessionManager.contextItems,
-            onAddContext: { Task { await sessionManager.addContext() } },
-            onRemoveContext: sessionManager.removeContext,
             onCancel: cancelComposing,
             focusOnAppear: true
-        ) { question, images in
+        ) { question in
             // The field stays open for follow-ups until it's cancelled or the chat is closed.
-            Task { await sessionManager.askQuestion(question, images: images) }
-        }
-    }
-
-    /// The chat beside the panel, on `edge`: one drawer per side, so moving the panel to the
-    /// other edge of the screen slides the chat back in on one side and out on the other.
-    private func chatDrawer(on edge: HorizontalEdge) -> some View {
-        OverlayChatDrawer(edge: edge, isOpen: showsSidebar && sidebarEdge == edge) {
-            OverlayChatSidebar(
-                sessionManager: sessionManager,
-                minHeight: meetingPanelHeight,
-                isComposing: isComposing,
-                onClose: {
-                    sessionManager.dismissActiveAnswer()
-                    cancelComposing()
-                },
-                onFollowUp: openComposerForFollowUp
-            ) {
-                questionInputBar
-            }
-            .padding(edge == .trailing ? .leading : .trailing, OverlayGlassStyle.sidebarGap)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { sidebarHeight = $0 }
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
-                motion?.hitRects["sidebar"] = frame
-            }
-            .onDisappear { motion?.hitRects["sidebar"] = nil }
-        }
-        // Beside the panel, not over it: its inner edge on the panel's edge.
-        .alignmentGuide(edge == .trailing ? .trailing : .leading) { dimensions in
-            edge == .trailing ? dimensions[.leading] : dimensions[.trailing]
+            Task { await sessionManager.askQuestion(question) }
         }
     }
 
@@ -264,15 +269,25 @@ struct OverlayView: View {
         sessionManager.chatMessages.filter { $0.kind == .transcript && !$0.isPartial }
     }
 
-    /// The transcript, always: the AI chat is in its own panel beside this one.
+    /// The settings' text size, kept in range whatever is stored.
+    private var scale: CGFloat {
+        CGFloat(min(max(textScale, AppSettings.overlayTextScaleRange.lowerBound), AppSettings.overlayTextScaleRange.upperBound))
+    }
+    private var transcriptFontSize: CGFloat { (isWindow ? MeetingWindowStyle.transcriptFontSize : 13.5) * scale }
+    private var speakerFontSize: CGFloat { (isWindow ? MeetingWindowStyle.speakerFontSize : 11) * scale }
+    private var liveCaptionFontSize: CGFloat { (isWindow ? MeetingWindowStyle.liveCaptionFontSize : 16) * scale }
+
+    /// The transcript, always: the AI's answer is in its card above it.
     private func contentStack(liveSubtitleID: String) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: isWindow ? 16 : 12) {
             if !finalizedTranscriptMessages.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: isWindow ? 12 : 8) {
                     ForEach(finalizedTranscriptMessages) { message in
-                        Text("[\(message.sender.label)] \(message.text)")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
+                        // A small muted name, and quieter text than the answer card above.
+                        Text("\(Text(message.sender.label).font(.system(size: speakerFontSize, weight: .semibold)).foregroundStyle(message.sender.tagColor))  \(message.text)")
+                            .font(.system(size: transcriptFontSize))
+                            .lineSpacing(isWindow ? 3 : 1.5)
+                            .foregroundStyle(.primary.opacity(0.72))
                             .multilineTextAlignment(.leading)
                             .id(message.id)
                     }
@@ -281,8 +296,9 @@ struct OverlayView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(Array(sessionManager.transcriptHistory.enumerated()), id: \.offset) { index, line in
                         Text(line)
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: transcriptFontSize))
+                            .lineSpacing(1.5)
+                            .foregroundStyle(.primary.opacity(0.72))
                             .multilineTextAlignment(.leading)
                             .id("transcript-history-\(index)")
                     }
@@ -295,11 +311,12 @@ struct OverlayView: View {
                         ForEach(sessionManager.liveCaptions) { caption in
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(caption.speaker.label)
-                                    .font(.caption2.weight(.medium))
-                                    .foregroundStyle(.secondary)
+                                    .font(.system(size: speakerFontSize, weight: .semibold))
+                                    .foregroundStyle(caption.speaker.tagColor)
                                 Text(caption.text)
-                                    .font(.body.weight(.medium))
-                                    .foregroundStyle(.primary.opacity(0.85))
+                                    .font(.system(size: liveCaptionFontSize, weight: .medium))
+                                    .lineSpacing(isWindow ? 3 : 1.5)
+                                    .foregroundStyle(.primary.opacity(0.95))
                                     .multilineTextAlignment(.leading)
                             }
                         }
@@ -326,7 +343,7 @@ struct OverlayView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 14)
+        .padding(.horizontal, isWindow ? 22 : 14)
         .padding(.vertical, 12)
     }
 
@@ -335,6 +352,9 @@ struct OverlayView: View {
             ScrollView {
                 contentStack(liveSubtitleID: Self.liveSubtitleID)
             }
+            // The meeting window is tall: a short transcript sits on the ask bar, like a chat,
+            // instead of hanging from the top over an empty gap.
+            .defaultScrollAnchor(isWindow ? .bottom : nil, for: .alignment)
             .onScrollGeometryChange(for: CGFloat.self) { geometry in
                 geometry.contentSize.height
                     - geometry.contentOffset.y
@@ -369,11 +389,12 @@ struct OverlayView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
-                    .padding(8)
+                    // Clear of the scroll bar along the trailing edge.
+                    .padding(.bottom, 8)
+                    .padding(.trailing, 20)
                 }
             }
         }
-        .frame(height: scrollAreaHeight)
         .layoutPriority(0)
     }
 
@@ -383,46 +404,43 @@ struct OverlayView: View {
         proxy.scrollTo(Self.liveSubtitleID, anchor: .bottom)
     }
 
-    /// Same chips, in the same order, as the notch's quick actions.
-    private var actionRow: some View {
-        HStack(spacing: 5) {
-            actionButton("Ask", icon: "text.bubble") {
-                questionText = ""
-                withAnimation(OverlayGlassStyle.resizeAnimation) { isComposing = true }
-            }
-            actionButton("What to say", icon: "text.quote") {
-                askQuickPrompt(OverlayQuickPrompt.whatToSay)
-            }
-            actionButton("Recap", icon: "arrow.clockwise") {
-                askQuickPrompt(OverlayQuickPrompt.recap)
-            }
-            actionButton("Screen", icon: "camera.viewfinder", action: askAboutScreen)
-                .disabled(sessionManager.state != .recording || sessionManager.isCapturingScreen)
-                .help("Screenshot your shared display and ask AI about it")
-            BookmarkChip(sessionManager: sessionManager, onNotch: false)
-            AutoAnswerChip(sessionManager: sessionManager, onNotch: false)
-            Spacer(minLength: 0)
-        }
-        // Six chips only just fit the panel's width: kept tight so no label wraps.
+    /// The field, the quick actions and "help me now" in one bar.
+    private var assistBar: some View {
+        AssistBar(
+            sessionManager: sessionManager,
+            onAsk: openComposerForFollowUp,
+            onRecap: { Task { await sessionManager.askQuestion(OverlayQuickPrompt.recap) } }
+        )
         .padding(.horizontal, 10)
         .padding(.top, 10)
         .padding(.bottom, 12)
     }
 
-    /// A question the other side just asked, above the chips or the question field.
-    @ViewBuilder
-    private var askedQuestionRow: some View {
-        if let asked = sessionManager.askedQuestion {
-            AskedQuestionCard(sessionManager: sessionManager, question: asked)
-                .padding(.horizontal, 12)
-                .padding(.top, 10)
+    private func resizePanel(width: CGFloat?, height: CGFloat?) {
+        if let width {
+            motion?.panelWidth = width
+            AppSettings.overlayWidth = Double(width)
+        }
+        if let height {
+            preferredContentHeight = height
+            AppSettings.overlayContentHeight = Double(height)
         }
     }
 
-    /// Asks right away and opens the question field, so a follow-up can be typed under the answer.
-    private func askQuickPrompt(_ prompt: String) {
-        openComposerForFollowUp()
-        Task { await sessionManager.askQuestion(prompt) }
+    /// Back to the default size, around the panel's middle, the way a double-click on a
+    /// window's title bar zooms it.
+    private func resetPanelSize() {
+        withAnimation(OverlayPhysics.Springs.content) {
+            motion?.panelWidth = OverlayGlassStyle.panelWidth
+            preferredContentHeight = OverlayGlassStyle.contentMaxHeightListening
+        }
+        AppSettings.overlayWidth = Double(OverlayGlassStyle.panelWidth)
+        AppSettings.overlayContentHeight = Double(OverlayGlassStyle.contentMaxHeightListening)
+    }
+
+    private func closeAnswer() {
+        sessionManager.dismissActiveAnswer()
+        cancelComposing()
     }
 
     private func openComposerForFollowUp() {
@@ -432,96 +450,9 @@ struct OverlayView: View {
 
     private func cancelComposing() {
         questionText = ""
-        sessionManager.pendingQuestionImages = []
         withAnimation(OverlayGlassStyle.resizeAnimation) { isComposing = false }
     }
 
-    private var canTakeDrop: Bool {
-        sessionManager.canTakeDrop && !(sessionManager.isMeetingActive && isFolded)
-    }
-
-    private func dropTarget(cornerRadius: CGFloat) -> OverlayDropTarget {
-        OverlayDropTarget(
-            isTargeted: dropTargetBinding,
-            cornerRadius: cornerRadius,
-            startsMeeting: !sessionManager.isMeetingActive,
-            onDrop: handleDrop
-        )
-    }
-
-    /// Only lights up for drops it will take.
-    private var dropTargetBinding: Binding<Bool> {
-        Binding(
-            get: { isDropTargeted },
-            set: { isDropTargeted = $0 && canTakeDrop }
-        )
-    }
-
-    /// Images go with the next question, like a paste; files and folders are attached to the meeting.
-    private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
-        guard canTakeDrop else { return false }
-        Task {
-            let dropped = await DroppedAttachments.load(from: providers)
-            guard !dropped.isEmpty else { return }
-            if sessionManager.isMeetingActive {
-                OverlayPanelController.shared.activateForInput()
-            }
-            await sessionManager.attachDropped(dropped)
-        }
-        return true
-    }
-
-    /// Sends right away, using anything already typed or pasted in the input bar.
-    private func askAboutScreen() {
-        Task {
-            guard let screenshot = await sessionManager.captureScreenForQuestion() else { return }
-            let typed = questionText.trimmingCharacters(in: .whitespacesAndNewlines)
-            let question = typed.isEmpty ? OverlayQuickPrompt.screen : typed
-            let images = sessionManager.pendingQuestionImages + [screenshot]
-            questionText = ""
-            sessionManager.pendingQuestionImages = []
-            // Opened only now: the capture and the share picker want the panel left alone.
-            openComposerForFollowUp()
-            await sessionManager.askQuestion(question, images: images)
-        }
-    }
-
-    private func actionButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: icon)
-                .font(.system(size: 11.5, weight: .medium))
-                .lineLimit(1)
-                .fixedSize()
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(.quaternary.opacity(0.6), in: Capsule())
-                .contentShape(Capsule())
-        }
-        .buttonStyle(NotchPressStyle())
-        .disabled(sessionManager.isAwaitingAnswer || !sessionManager.isMeetingActive)
-    }
-}
-
-/// The floating overlay's drop target: the panel leans toward the drag a little, like a Dock
-/// icon taking a drop, and shows the same tray as the notch.
-private struct OverlayDropTarget: ViewModifier {
-    @Binding var isTargeted: Bool
-    let cornerRadius: CGFloat
-    let startsMeeting: Bool
-    let onDrop: ([NSItemProvider]) -> Bool
-
-    func body(content: Content) -> some View {
-        content
-            .overlay {
-                if isTargeted {
-                    AttachmentDropHighlight(cornerRadius: cornerRadius, startsMeeting: startsMeeting)
-                        .transition(.opacity.combined(with: .scale(scale: 0.97)))
-                }
-            }
-            .scaleEffect(isTargeted ? 1.015 : 1, anchor: .top)
-            .animation(AttachmentMotion.target, value: isTargeted)
-            .onDrop(of: DroppedAttachments.acceptedTypes, isTargeted: $isTargeted, perform: onDrop)
-    }
 }
 
 #Preview {

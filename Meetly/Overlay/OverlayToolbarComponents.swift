@@ -9,23 +9,10 @@ enum MeetingTimeFormatting {
     }
 }
 
-/// One-click questions offered in both the floating overlay and the notch.
+/// One-click questions offered in the overlay.
 enum OverlayQuickPrompt {
     static let whatToSay = "What should I say next based on this conversation?"
     static let recap = "Give me a brief recap of what's been discussed so far."
-    static let screen =
-        "This is a screenshot of my screen right now. Explain what it shows and point out anything useful for this meeting."
-    /// Shown and saved for an answer to a question the other side asked.
-    static let answerTheirQuestionLabel = "Help me answer their question"
-    /// What the AI is asked instead. Fixed, pointing at the transcript: the question itself is
-    /// someone else's words and never goes into the instruction.
-    static let answerTheirQuestion = """
-    Someone else on the call just asked me a question: it's the last question from them in the transcript. \
-    Write what I could say back, in the first person, ready to read aloud: the direct answer first, \
-    then one supporting point if it helps. Don't repeat the question. If the meeting doesn't give \
-    enough to answer it, suggest what I could say instead, such as a clarifying question back. \
-    Reply with only the words I'd say, with no lead-in and no quotation marks.
-    """
 }
 
 struct OverlayToolbarDivider: View {
@@ -62,9 +49,11 @@ struct OverlayMeetingToolbar: View {
     var isFolded: Bool
     /// Called after the chat history opens, to open the question field for a follow-up.
     var onShowHistory: () -> Void = {}
+    /// A double-click on the bar puts the panel back to its default size.
+    var onResetSize: (() -> Void)?
 
     var body: some View {
-        // Same layout as the notch's top bar: status on the left, controls on the right.
+        // Status on the left, controls on the right.
         HStack(spacing: 10) {
             OverlayStatusIndicator(sessionManager: sessionManager, showsLabel: true)
 
@@ -85,7 +74,7 @@ struct OverlayMeetingToolbar: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background {
-            OverlayWindowDragRegion()
+            OverlayWindowDragRegion(onDoubleClick: onResetSize)
         }
     }
 }

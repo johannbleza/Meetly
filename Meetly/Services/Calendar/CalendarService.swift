@@ -7,7 +7,7 @@ import OSLog
 /// with whatever accounts Calendar.app has, and nothing is sent anywhere.
 ///
 /// Used to title a new meeting from the event in progress, keep its attendees, and offer an
-/// upcoming meeting in the idle notch and overlay (`SessionManager.reconcileDetection`).
+/// upcoming meeting in the idle overlay (`SessionManager.reconcileDetection`).
 @MainActor
 @Observable
 final class CalendarService {

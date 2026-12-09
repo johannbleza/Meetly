@@ -10,8 +10,6 @@ enum AppMotion {
     static let pager = Animation.spring(duration: 0.42, bounce: 0.08)
     /// Detail tabs, list / grid / calendar, calendar months.
     static let content = Animation.spring(duration: 0.38, bounce: 0.06)
-    /// The featured card rising into the meeting page and settling back.
-    static let hero = Animation.spring(duration: 0.5, bounce: 0.12)
     /// How far the page underneath drifts while another slides over it, as a share of its width.
     static let parallax: CGFloat = 0.3
 

@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Meets: the overlay as a real window</title>
+<style>
+  :root { --ai:#a78bfa; --rec:#ff453a; --me:#6fb6ff; --other:#7fe3ad; --ink:rgba(255,255,255,.92); --dim:rgba(255,255,255,.55); --faint:rgba(255,255,255,.32); --hair:rgba(255,255,255,.09); }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:28px 32px 60px; background:#141416; color:#ddd; font:13px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif; }
+  h1 { margin:0 0 4px; font-size:20px; color:#fff; font-weight:600; }
+  .lede { margin:0 0 18px; color:#aaa; max-width:980px; }
+  .modes { display:flex; gap:6px; margin-bottom:16px; background:#222; padding:3px; border-radius:9px; width:max-content; }
+  .modes button { border:0; background:transparent; color:#bbb; font:inherit; padding:6px 14px; border-radius:7px; cursor:pointer; }
+  .modes button.on { background:#3a3a3e; color:#fff; }
+  .caption { color:#aaa; margin:0 0 12px; max-width:980px; min-height:36px; }
+
+  /* desktop */
+  .desk { width:1440px; height:900px; border-radius:12px; overflow:hidden; position:relative;
+          background:radial-gradient(ellipse at 30% 20%,#4b5a7a,#1d2233 60%,#141826); box-shadow:0 30px 80px rgba(0,0,0,.6); }
+  .menubar { height:26px; background:rgba(20,20,24,.75); backdrop-filter:blur(20px); display:flex; align-items:center; padding:0 14px; gap:16px; font-size:12.5px; color:#eee; position:relative; z-index:5; }
+  .menubar b { font-weight:700; }
+  .menubar .r { margin-left:auto; display:flex; gap:14px; color:#ddd; }
+  .notch { position:absolute; left:50%; top:0; transform:translateX(-50%); width:190px; height:30px; background:#000; border-radius:0 0 12px 12px; z-index:6; }
+  .area { position:absolute; inset:26px 0 0 0; padding:6px; display:flex; gap:6px; }
+
+  .win { border-radius:11px; overflow:hidden; box-shadow:0 18px 50px rgba(0,0,0,.5); border:.5px solid rgba(255,255,255,.14); display:flex; flex-direction:column; transition:all .45s cubic-bezier(.3,.9,.3,1); }
+  .lights { display:flex; gap:7px; }
+  .lights i { width:12px; height:12px; border-radius:50%; background:#ff5f57; display:block; }
+  .lights i:nth-child(2){ background:#febc2e; } .lights i:nth-child(3){ background:#28c840; }
+
+  /* generic call app */
+  .call { flex:1; background:#1f1f23; }
+  .call .bar { height:38px; display:flex; align-items:center; gap:12px; padding:0 12px; background:#2a2a2f; color:#ccc; font-size:12px; }
+  .call .stage { flex:1; display:grid; grid-template-columns:1fr 1fr; gap:8px; padding:10px; }
+  .tile { border-radius:10px; position:relative; background:linear-gradient(160deg,#3c4660,#232838); }
+  .tile:nth-child(2){ background:linear-gradient(160deg,#5a4a3e,#2b241f); }
+  .tile:nth-child(3){ background:linear-gradient(160deg,#3e5a4c,#1f2b25); }
+  .tile:nth-child(4){ background:linear-gradient(160deg,#53405e,#271f2c); }
+  .tile .av { position:absolute; left:50%; top:45%; transform:translate(-50%,-50%); width:64px; height:64px; border-radius:50%; background:rgba(255,255,255,.18); display:grid; place-items:center; font-size:22px; color:#fff; font-weight:600; }
+  .tile span { position:absolute; left:10px; bottom:8px; font-size:11.5px; color:#fff; background:rgba(0,0,0,.35); padding:2px 7px; border-radius:5px; }
+  .tile.talk { outline:2px solid #7fe3ad; }
+  .call .controls { height:56px; display:flex; justify-content:center; align-items:center; gap:10px; }
+  .call .controls i { width:40px; height:40px; border-radius:50%; background:#3a3a40; display:block; }
+  .call .controls i.end { background:#e5484d; width:56px; border-radius:20px; }
+
+  /* Meets window */
+  .meets { flex:1; background:#0d0d0f; color:var(--ink); }
+  .tb { height:44px; display:flex; align-items:center; gap:10px; padding:0 12px; border-bottom:.5px solid var(--hair); background:#121215; flex:none; }
+  .tb .title { font-weight:600; font-size:13px; }
+  .tb .rec { display:flex; align-items:center; gap:6px; font-size:11.5px; color:var(--dim); font-variant-numeric:tabular-nums; }
+  .tb .rec::before { content:""; width:7px; height:7px; border-radius:50%; background:var(--rec); box-shadow:0 0 0 3px rgba(255,69,58,.2); }
+  .tb .sp { flex:1; }
+  .btn { height:26px; padding:0 10px; border-radius:7px; background:rgba(255,255,255,.08); color:var(--ink); font-size:12px; display:flex; align-items:center; gap:6px; white-space:nowrap; }
+  .btn.stop { background:rgba(255,69,58,.18); color:#ff8a82; }
+  .btn.ghost { background:transparent; color:var(--dim); }
+  .hidden-badge { font-size:11px; color:var(--faint); display:flex; gap:5px; align-items:center; }
+
+  .body { flex:1; display:flex; min-height:0; }
+  .col { display:flex; flex-direction:column; min-width:0; min-height:0; }
+  .colhead { display:flex; align-items:center; gap:7px; padding:12px 16px 8px; font-size:10.5px; font-weight:600; letter-spacing:.07em; text-transform:uppercase; color:var(--faint); flex:none; }
+  .colhead .ldot { width:6px; height:6px; border-radius:50%; background:var(--rec); }
+  .colhead .r { margin-left:auto; text-transform:none; letter-spacing:0; font-weight:500; }
+
+  /* transcript */
+  .tx { flex:1; overflow:hidden; padding:0 16px 12px; display:flex; flex-direction:column; justify-content:flex-end; gap:12px;
+        -webkit-mask-image:linear-gradient(180deg,transparent 0,#000 80px); mask-image:linear-gradient(180deg,transparent 0,#000 80px); }
+  .ln { display:grid; grid-template-columns:auto 1fr; column-gap:10px; font-size:13.5px; line-height:1.5; color:rgba(255,255,255,.78); }
+  .ln .who { font-size:11px; font-weight:600; color:var(--other); padding-top:2px; }
+  .ln .who.me { color:var(--me); }
+  .ln .t { font-size:10.5px; color:var(--faint); grid-column:1; }
+  .ln.live .txt { color:#fff; font-size:15px; font-weight:500; }
+  .bm { display:flex; align-items:center; gap:8px; font-size:11.5px; color:#ffd479; }
+  .bm::after { content:""; flex:1; height:.5px; background:rgba(255,212,121,.3); }
+
+  /* assist */
+  .assist { border-left:.5px solid var(--hair); background:#0f0f12; }
+  .thread { flex:1; overflow:hidden; padding:0 14px 12px; display:flex; flex-direction:column; justify-content:flex-end; gap:12px; }
+  .old { font-size:12.5px; color:var(--dim); border-left:2px solid rgba(167,139,250,.35); padding:2px 0 2px 10px; }
+  .old b { color:rgba(255,255,255,.75); font-weight:500; display:block; margin-bottom:2px; }
+  .card { padding:12px 13px 11px; border-radius:13px; background:linear-gradient(180deg,rgba(167,139,250,.15),rgba(167,139,250,.06)); border:.5px solid rgba(167,139,250,.32); }
+  .card .q { display:flex; align-items:center; gap:7px; font-size:12px; color:var(--dim); }
+  .card .q .s { color:var(--ai); }
+  .card .q .x { margin-left:auto; color:var(--faint); letter-spacing:3px; }
+  .card .a { margin-top:8px; font-size:15.5px; line-height:1.45; color:var(--ink); }
+  .chips { display:flex; gap:6px; margin-top:10px; }
+  .chip { font-size:12px; padding:4px 11px; border-radius:99px; background:rgba(255,255,255,.1); }
+  .chip.r { margin-left:auto; padding:4px 8px; }
+  .askbar { margin:0 12px 12px; display:flex; align-items:center; gap:8px; padding:6px 6px 6px 12px; border-radius:99px; background:rgba(255,255,255,.07); flex:none; }
+  .askbar .f { flex:1; color:var(--faint); font-size:13px; }
+  .askbar i { width:16px; height:16px; border-radius:4px; background:rgba(255,255,255,.2); display:block; }
+  .askbar .say { background:#f2f2f2; color:#111; border-radius:99px; padding:5px 12px; font-size:12.5px; font-weight:600; }
+  .attach { display:flex; gap:6px; padding:0 14px 8px; flex:none; }
+  .attach span { font-size:11px; padding:3px 8px; border-radius:6px; background:rgba(255,255,255,.07); color:var(--dim); }
+
+  /* notes column (full screen only) */
+  .notes { border-left:.5px solid var(--hair); background:#0d0d0f; display:none; }
+  .notes .sec { padding:0 16px 14px; }
+  .notes h4 { margin:0 0 6px; font-size:12px; color:#fff; font-weight:600; }
+  .notes ul { margin:0; padding-left:16px; color:rgba(255,255,255,.72); font-size:12.5px; line-height:1.5; }
+  .notes .todo { display:flex; gap:8px; font-size:12.5px; color:rgba(255,255,255,.78); margin-bottom:6px; }
+  .notes .todo i { width:13px; height:13px; border-radius:4px; border:1px solid rgba(255,255,255,.3); flex:none; margin-top:2px; }
+  .notes .todo small { color:var(--faint); display:block; }
+  .notes .hint { font-size:11px; color:var(--faint); padding:0 16px; }
+
+  /* ---- modes ---- */
+  /* side by side: call left half, Meets right half, two columns */
+  .desk.side .call { flex:1 1 50%; }
+  .desk.side .meets { flex:1 1 50%; }
+  .desk.side .tx-col { flex:1 1 50%; }
+  .desk.side .assist { flex:1 1 50%; }
+
+  /* full screen: Meets takes the screen, three columns */
+  .desk.full .call { flex:0 0 0; opacity:0; margin-right:-6px; border:0; }
+  .desk.full .area { padding:0; }
+  .desk.full .meets { border-radius:0; border:0; }
+  .desk.full .tx-col { flex:1 1 38%; }
+  .desk.full .assist { flex:1 1 36%; }
+  .desk.full .notes { display:flex; flex:1 1 26%; }
+
+  /* narrow: Meets snapped to a third, one column with tabs */
+  .desk.third .call { flex:1 1 66%; }
+  .desk.third .meets { flex:1 1 34%; }
+  .desk.third .tx-col { display:none; }
+  .desk.third .assist { border-left:0; flex:1; }
+  .desk.third .tabs { display:flex; }
+  .tabs { display:none; gap:4px; padding:8px 12px 0; flex:none; }
+  .tabs span { font-size:12px; padding:4px 10px; border-radius:7px; color:var(--dim); }
+  .tabs span.on { background:rgba(255,255,255,.1); color:#fff; }
+  .desk.third .mini-tx { display:block; }
+  .mini-tx { display:none; margin:0 14px 10px; padding:8px 10px; border-radius:10px; background:rgba(255,255,255,.05); font-size:12px; color:rgba(255,255,255,.6); flex:none; }
+  .mini-tx b { color:var(--other); font-size:10.5px; margin-right:6px; }
+
+  /* floating: today's overlay, for comparison */
+  .desk.float .meets { position:absolute; right:40px; top:60px; width:440px; height:560px; flex:none; }
+  .desk.float .call { flex:1; }
+  .desk.float .tx-col { display:none; }
+  .desk.float .assist { border-left:0; flex:1; }
+  .desk.float .mini-tx { display:block; }
+  .desk.float .lights { display:none; }
+
+  .notes-below { margin-top:22px; max-width:980px; color:#bbb; font-size:12.5px; }
+  .notes-below li { margin-bottom:6px; }
+  code { background:#26262a; padding:1px 5px; border-radius:4px; font-size:11.5px; }
+
+  .one { flex:1; align-items:center; }
+  .stack { width:100%; max-width:720px; flex:1; display:flex; flex-direction:column; min-height:0; padding:14px 0 0; }
+  .stack .card { margin:0 14px 6px; flex:none; }
+  .stack .tx { padding:10px 16px 12px; }
+  .stack .askbar { margin:0 12px 14px; }
+  .desk.full .stack { max-width:760px; }
+  .desk.full .card .a { font-size:17px; }
+  .desk.full .ln { font-size:14.5px; }
+  .desk.float .meets { height:auto; }
+  .desk.float .stack .tx { flex:none; height:190px; }
+</style>
+</head>
+<body>
+<h1>The overlay as a real window</h1>
+<p class="lede">The meeting assistant becomes a normal macOS window: traffic lights, drag any edge, green button to tile left/right or go full screen. One column at every size: the same answer card and transcript as the overlay. Pick a mode to see each.</p>
+
+<div class="modes">
+  <button data-m="side" class="on">Side by side (½)</button>
+  <button data-m="full">Full screen</button>
+  <button data-m="float">Floating (today)</button>
+</div>
+<p class="caption" id="cap"></p>
+
+<div class="desk side" id="desk">
+  <div class="menubar"><b>Meets</b><span>File</span><span>Edit</span><span>View</span><span>Window</span><div class="r"><span>⌁</span><span>Wed Dec 9 2:48 PM</span></div></div>
+  <div class="notch"></div>
+  <div class="area">
+
+    <!-- the call (any app) -->
+    <div class="win call">
+      <div class="bar"><div class="lights"><i></i><i></i><i></i></div><span style="margin-left:8px">Video call · Q1 launch sync</span></div>
+      <div class="stage">
+        <div class="tile talk"><div class="av">PR</div><span>Priya</span></div>
+        <div class="tile"><div class="av">DK</div><span>Daniel</span></div>
+        <div class="tile"><div class="av">ML</div><span>Mei</span></div>
+        <div class="tile"><div class="av">You</div><span>You</span></div>
+      </div>
+      <div class="controls"><i></i><i></i><i></i><i class="end"></i></div>
+    </div>
+
+    <!-- Meets -->
+    <div class="win meets">
+      <div class="tb">
+        <div class="lights"><i></i><i></i><i></i></div>
+        <span class="title" style="margin-left:6px">Q1 launch sync</span>
+        <span class="rec">12:48</span>
+        <span class="sp"></span>
+        <span class="hidden-badge">◐ Hidden from screen share</span>
+        <span class="btn ghost" title="Back to the floating overlay">⇱ Float</span>
+        <span class="btn">❚❚</span>
+        <span class="btn stop">■ Stop</span>
+      </div>
+      <div class="body">
+        <div class="col one">
+          <div class="stack">
+            <div class="card">
+              <div class="q"><span class="s">✦</span>What should I say next?<span class="x">‹ 3/3 › &nbsp;⧉ ✕</span></div>
+              <div class="a">Confirm the scope out loud: “So release one is sign-in and billing, and platform owns the migration.” Then ask who signs off on the billing cutover date, since nobody has claimed it yet.</div>
+              <div class="chips"><span class="chip">Shorter</span><span class="chip">Bullets</span><span class="chip">Longer</span></div>
+            </div>
+            <div class="tx">
+              <div class="ln"><span class="who">Daniel</span><span class="txt">Okay, so the billing piece slipped a week because of the tax provider change.</span></div>
+              <div class="ln"><span class="who">Priya</span><span class="txt">Which is fine as long as sign-in still ships on the fourteenth. Mei, are we good there?</span></div>
+              <div class="ln"><span class="who">Mei</span><span class="txt">Sign-in is done. QA starts Monday. Migration is the risky one.</span></div>
+              <div class="bm">🔖 12:31 · Migration risk</div>
+              <div class="ln"><span class="who me">You</span><span class="txt">Who owns the migration right now?</span></div>
+              <div class="ln"><span class="who">Daniel</span><span class="txt">Platform does, but nobody's signed off on the billing cutover date yet.</span></div>
+              <div class="ln live"><span class="who">Priya</span><span class="txt">So what are we actually committing to for release one…</span></div>
+            </div>
+            <div class="askbar"><span class="f">💬 Ask anything…</span><i></i><i></i><i></i><span class="say">What to say</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<ul class="notes-below">
+  <li><b>One column, the same as the overlay.</b> The answer card on top, the live transcript under it, the ask bar at the bottom. No split, no extra panels: the window is just the overlay with room to breathe.</li>
+  <li><b>It only grows, it doesn't rearrange.</b> Wider windows keep the column at a readable width (about 720 pt) and center it; taller windows show more transcript. Full screen bumps the type up a step.</li>
+  <li><b>Tiling is the system's.</b> Green button, dragging to a screen edge or Window ▸ Move &amp; Resize gives the split from your screenshot.</li>
+  <li><b>Float</b> in the toolbar (or a double-click on the title bar) shrinks it back to the floating overlay at its normal size; the notch works as now.</li>
+  <li><b>Still invisible in screen shares</b>, and the toolbar says so.</li>
+</ul>
+
+<script>
+  const caps = {
+    side: "Green button ▸ Tile right. The call on the left, Meets on the right: one column, answer on top, transcript under it.",
+    full: "Full screen (or zoomed on a second display). Same column, centered at a readable width, slightly larger type.",
+    float: "Today's floating overlay, for comparison: the same window, shrunk and borderless, always on top."
+  };
+  const desk = document.getElementById('desk'), cap = document.getElementById('cap');
+  document.querySelectorAll('.modes button').forEach(b => b.onclick = () => {
+    document.querySelectorAll('.modes button').forEach(x => x.classList.toggle('on', x === b));
+    desk.className = 'desk ' + b.dataset.m; cap.textContent = caps[b.dataset.m];
+  });
+  cap.textContent = caps.side;
+</script>
+</body>
+</html>

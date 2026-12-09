@@ -17,6 +17,7 @@ struct MeetlyApp: App {
 
     init() {
         LegacyContainerMigration.runIfNeeded()
+        RetiredData.removeIfNeeded()
         let sessionManager = SessionManager()
         let container = Self.makeModelContainer()
         _sessionManager = State(initialValue: sessionManager)
@@ -135,9 +136,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             MainWindowController.shared.startHidden()
         }
         ScreenShareExclusion.applyToAllWindows()
-        Task.detached(priority: .utility) {
-            await CLIEnvironment.loadShellPathIfNeeded()
-        }
     }
 
     /// The launch's open-application event says the login item started the app. Only current

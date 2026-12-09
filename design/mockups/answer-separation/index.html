@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Meets overlay: separating AI answer from transcript</title>
+<style>
+  :root { --panel:#0b0b0c; --text:rgba(255,255,255,.92); --dim:rgba(255,255,255,.55); --faint:rgba(255,255,255,.32);
+          --hair:rgba(255,255,255,.10); --ai:#a78bfa; --ai2:#7c6cf0; --rec:#ff453a; }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:40px 32px 80px; font:13px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+         color:#ddd; background:linear-gradient(135deg,#3a3430,#1d1c22 55%,#2b2622); min-height:100vh; }
+  h1 { font-size:20px; font-weight:600; margin:0 0 6px; color:#fff; }
+  .lede { color:#bbb; max-width:900px; margin:0 0 32px; }
+  .grid { display:flex; flex-wrap:wrap; gap:36px; }
+  .opt { width:420px; }
+  .opt h2 { font-size:15px; margin:0 0 4px; color:#fff; }
+  .opt p.note { color:#aaa; margin:0 0 14px; font-size:12.5px; min-height:52px; }
+  .tag { display:inline-block; font-size:10.5px; padding:1px 7px; border-radius:99px; background:#a78bfa33; color:#cbb8ff; margin-left:6px; vertical-align:2px; }
+
+  /* panel */
+  .panel { width:420px; border-radius:16px; background:var(--panel); border:.5px solid rgba(255,255,255,.16);
+           box-shadow:0 20px 60px rgba(0,0,0,.55); overflow:hidden; display:flex; flex-direction:column; position:relative; }
+  .top { display:flex; align-items:center; gap:7px; padding:12px 14px 8px; font-size:11.5px; color:var(--dim); }
+  .top .dot { width:6px; height:6px; border-radius:50%; background:var(--rec); }
+  .top .sp { flex:1; }
+  .ico { width:15px; height:15px; border-radius:4px; background:rgba(255,255,255,.22); display:inline-block; }
+  .ico.stop { background:var(--rec); border-radius:3px; width:12px; height:12px; }
+
+  .q { display:flex; align-items:center; gap:7px; font-size:12.5px; color:var(--dim); }
+  .q .spark { color:var(--ai); }
+  .q .pager { margin-left:auto; color:var(--faint); font-size:12px; letter-spacing:4px; }
+  .ans { color:var(--text); font-size:15.5px; line-height:1.42; }
+  .ans div + div { margin-top:4px; }
+  .chips { display:flex; gap:6px; margin-top:10px; align-items:center; }
+  .chip { font-size:12px; padding:4px 11px; border-radius:99px; background:rgba(255,255,255,.10); color:var(--text); }
+  .chip.copy { margin-left:auto; padding:4px 8px; }
+
+  .tx { padding:10px 14px; font-size:13.5px; line-height:1.45; color:rgba(255,255,255,.80); }
+  .tx .line + .line { margin-top:7px; }
+  .who { font-size:11px; font-weight:600; color:var(--faint); margin-right:4px; }
+  .who.me { color:#6fb6ff99; }
+  .live { color:rgba(255,255,255,.5); }
+
+  .bar { display:flex; align-items:center; gap:10px; margin:6px 10px 10px; padding:6px 6px 6px 12px; border-radius:99px; background:rgba(255,255,255,.07); }
+  .bar .field { flex:1; color:var(--faint); font-size:13px; }
+  .bar .say { background:#f2f2f2; color:#111; border-radius:99px; padding:5px 12px; font-size:12.5px; font-weight:600; }
+  .grab { width:36px; height:4px; border-radius:2px; background:rgba(255,255,255,.25); margin:0 auto 8px; }
+
+  /* ---------- A: raised answer card ---------- */
+  .A .card { margin:2px 10px 4px; padding:12px 13px 11px; border-radius:13px;
+             background:linear-gradient(180deg,rgba(167,139,250,.14),rgba(167,139,250,.06));
+             border:.5px solid rgba(167,139,250,.30); }
+  .A .tx { font-size:13px; color:rgba(255,255,255,.72); }
+
+  /* ---------- B: labelled divider ---------- */
+  .B .ai { padding:4px 14px 12px; }
+  .B .divider { display:flex; align-items:center; gap:8px; padding:0 14px; font-size:10.5px; font-weight:600;
+                letter-spacing:.08em; text-transform:uppercase; color:var(--faint); }
+  .B .divider::before, .B .divider::after { content:""; height:.5px; background:var(--hair); flex:1; }
+  .B .divider::before { flex:0 0 0; }
+  .B .divider .ldot { width:5px; height:5px; border-radius:50%; background:var(--rec); }
+  .B .tx { font-size:13px; color:rgba(255,255,255,.70); }
+
+  /* ---------- C: two tones ---------- */
+  .C .zone { background:linear-gradient(180deg,#1c1830 0%,#15131f 100%); border-bottom:.5px solid rgba(167,139,250,.25); }
+  .C .zone .top { padding-bottom:6px; }
+  .C .ai { padding:2px 14px 12px; }
+  .C .tx { background:#060607; font-size:12.5px; color:rgba(255,255,255,.62); padding-top:12px; }
+  .C .tx .who { display:block; margin-bottom:1px; }
+  .C .bar { background:rgba(255,255,255,.06); }
+  .C .lower { background:#060607; }
+
+  /* ---------- D: transcript as a strip ---------- */
+  .D .ai { padding:4px 14px 12px; }
+  .D .strip { margin:0 10px 2px; border-radius:11px; background:rgba(255,255,255,.05); padding:8px 11px; }
+  .D .strip .head { display:flex; align-items:center; gap:6px; font-size:10.5px; font-weight:600; letter-spacing:.06em;
+                    text-transform:uppercase; color:var(--faint); margin-bottom:4px; }
+  .D .strip .head .ldot { width:5px; height:5px; border-radius:50%; background:var(--rec); }
+  .D .strip .head .exp { margin-left:auto; text-transform:none; letter-spacing:0; font-weight:500; }
+  .D .strip .body { font-size:12.5px; line-height:1.45; color:rgba(255,255,255,.62); height:54px; overflow:hidden;
+                    -webkit-mask-image:linear-gradient(180deg,transparent 0,#000 40%); mask-image:linear-gradient(180deg,transparent 0,#000 40%);
+                    display:flex; flex-direction:column; justify-content:flex-end; }
+
+  .notch { margin-top:46px; color:#bbb; max-width:900px; font-size:12.5px; }
+</style>
+</head>
+<body>
+<h1>Overlay: separating the AI answer from the live transcript</h1>
+<p class="lede">Today the answer and the transcript share the same black fill, the same white text, and nothing between them, so the transcript reads as more of the answer. Four ways to split them, from lightest touch to most restructured. All four also drop the <code>[Speaker]</code> brackets for a small muted name, and the same change goes to the notch.</p>
+
+<div class="grid">
+
+<!-- A -->
+<div class="opt A">
+  <h2>A. Answer in its own card <span class="tag">recommended</span></h2>
+  <p class="note">The answer sits in a raised card with a faint violet tint and a hairline edge, the same violet as the ✦. The transcript stays on the panel and is a step smaller and dimmer, so it reads as background. Smallest code change: a background on <code>OverlayAnswerCard</code>.</p>
+  <div class="panel">
+    <div class="top"><span class="dot"></span>01:04 Recording<span class="sp"></span><span class="ico"></span><span class="ico stop"></span><span class="ico"></span></div>
+    <div class="card">
+      <div class="q"><span class="spark">✦</span>Make it bullet points<span class="pager">‹ 2/2 › ✕</span></div>
+      <div class="ans" style="margin-top:8px">
+        <div>• Your screen shows a YouTube video, “What Googlers built with Gemini 4 Neon”.</div>
+        <div>• A macOS prompt says Meets needs Screen Recording permission.</div>
+        <div>• The current question may be a follow-up.</div>
+      </div>
+      <div class="chips"><span class="chip">Shorter</span><span class="chip">Bullets</span><span class="chip">Longer</span><span class="chip copy">⧉</span></div>
+    </div>
+    <div class="tx">
+      <div class="line"><span class="who">Speaker</span>Builders have started pushing code 3D worlds and the limits of what's possible.</div>
+      <div class="line"><span class="who">Speaker</span>We've gone ahead and picked some of the coolest builds made with Neon by Googlers.</div>
+      <div class="line live"><span class="who">Speaker</span>We've got everything from a live alpine ski simulator…</div>
+    </div>
+    <div class="bar"><span class="field">💬 Ask anything…</span><span class="ico"></span><span class="ico"></span><span class="ico"></span><span class="say">What to say</span></div>
+    <div class="grab"></div>
+  </div>
+</div>
+
+<!-- B -->
+<div class="opt B">
+  <h2>B. Labelled divider</h2>
+  <p class="note">No new fills. A hairline with a small “● Live transcript” label marks where the transcript starts. Quietest of the four; works if you want the overlay to stay flat black. Separation is weaker at a glance.</p>
+  <div class="panel">
+    <div class="top"><span class="dot"></span>01:04 Recording<span class="sp"></span><span class="ico"></span><span class="ico stop"></span><span class="ico"></span></div>
+    <div class="ai">
+      <div class="q"><span class="spark">✦</span>Make it bullet points<span class="pager">‹ 2/2 › ✕</span></div>
+      <div class="ans" style="margin-top:8px">
+        <div>• Your screen shows a YouTube video, “What Googlers built with Gemini 4 Neon”.</div>
+        <div>• A macOS prompt says Meets needs Screen Recording permission.</div>
+        <div>• The current question may be a follow-up.</div>
+      </div>
+      <div class="chips"><span class="chip">Shorter</span><span class="chip">Bullets</span><span class="chip">Longer</span><span class="chip copy">⧉</span></div>
+    </div>
+    <div class="divider"><span class="ldot"></span>Live transcript</div>
+    <div class="tx">
+      <div class="line"><span class="who">Speaker</span>Builders have started pushing code 3D worlds and the limits of what's possible.</div>
+      <div class="line"><span class="who">Speaker</span>We've gone ahead and picked some of the coolest builds made with Neon by Googlers.</div>
+      <div class="line live"><span class="who">Speaker</span>We've got everything from a live alpine ski simulator…</div>
+    </div>
+    <div class="bar"><span class="field">💬 Ask anything…</span><span class="ico"></span><span class="ico"></span><span class="ico"></span><span class="say">What to say</span></div>
+    <div class="grab"></div>
+  </div>
+</div>
+
+<!-- C -->
+<div class="opt C">
+  <h2>C. Two tones</h2>
+  <p class="note">The whole top of the panel (header and answer) turns a deep violet; the transcript and ask bar sit on pure black below a violet hairline. Strongest split, reads as “AI up here, the call down there”. Heavier visually and changes the overlay's look the most.</p>
+  <div class="panel">
+    <div class="zone">
+      <div class="top"><span class="dot"></span>01:04 Recording<span class="sp"></span><span class="ico"></span><span class="ico stop"></span><span class="ico"></span></div>
+      <div class="ai">
+        <div class="q"><span class="spark">✦</span>Make it bullet points<span class="pager">‹ 2/2 › ✕</span></div>
+        <div class="ans" style="margin-top:8px">
+          <div>• Your screen shows a YouTube video, “What Googlers built with Gemini 4 Neon”.</div>
+          <div>• A macOS prompt says Meets needs Screen Recording permission.</div>
+          <div>• The current question may be a follow-up.</div>
+        </div>
+        <div class="chips"><span class="chip">Shorter</span><span class="chip">Bullets</span><span class="chip">Longer</span><span class="chip copy">⧉</span></div>
+      </div>
+    </div>
+    <div class="lower">
+      <div class="tx">
+        <div class="line"><span class="who">Speaker</span>Builders have started pushing code 3D worlds and the limits of what's possible.</div>
+        <div class="line live"><span class="who">Speaker</span>We've gone ahead and picked some of the coolest builds made with Neon by Googlers…</div>
+      </div>
+      <div class="bar"><span class="field">💬 Ask anything…</span><span class="ico"></span><span class="ico"></span><span class="ico"></span><span class="say">What to say</span></div>
+      <div class="grab"></div>
+    </div>
+  </div>
+</div>
+
+<!-- D -->
+<div class="opt D">
+  <h2>D. Transcript shrinks to a strip</h2>
+  <p class="note">While an answer is up, the transcript collapses into a small inset box showing the last ~3 lines, fading at the top, with an expand control. The answer gets most of the height. Clearest hierarchy, but you see less of the call while reading.</p>
+  <div class="panel">
+    <div class="top"><span class="dot"></span>01:04 Recording<span class="sp"></span><span class="ico"></span><span class="ico stop"></span><span class="ico"></span></div>
+    <div class="ai">
+      <div class="q"><span class="spark">✦</span>Make it bullet points<span class="pager">‹ 2/2 › ✕</span></div>
+      <div class="ans" style="margin-top:8px">
+        <div>• Your screen shows a YouTube video, “What Googlers built with Gemini 4 Neon”.</div>
+        <div>• A macOS prompt says Meets needs Screen Recording permission.</div>
+        <div>• The current question may be a follow-up.</div>
+      </div>
+      <div class="chips"><span class="chip">Shorter</span><span class="chip">Bullets</span><span class="chip">Longer</span><span class="chip copy">⧉</span></div>
+    </div>
+    <div class="strip">
+      <div class="head"><span class="ldot"></span>Live transcript<span class="exp">⌄ Expand</span></div>
+      <div class="body">
+        <div><span class="who">Speaker</span>Builders have started pushing code 3D worlds and the limits of what's possible.</div>
+        <div><span class="who">Speaker</span>We've gone ahead and picked some of the coolest builds made with Neon…</div>
+      </div>
+    </div>
+    <div class="bar"><span class="field">💬 Ask anything…</span><span class="ico"></span><span class="ico"></span><span class="ico"></span><span class="say">What to say</span></div>
+    <div class="grab"></div>
+  </div>
+</div>
+
+</div>
+<p class="notch"><b>Notch:</b> the notch's answer state stacks the same pieces, so whichever option you pick applies there too (for A, the card sits inside the black notch shape with the same tint; for C, the tint would fill the notch above the transcript).</p>
+</body>
+</html>

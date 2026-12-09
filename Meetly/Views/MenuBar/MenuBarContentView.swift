@@ -113,18 +113,13 @@ struct MenuBarContentView: View {
         }
 
         if sessionManager.isOverlayVisible {
-            if sessionManager.overlayDock == .notch {
+            if sessionManager.overlayDock == .window {
                 Button {
-                    sessionManager.popOutOverlay()
+                    sessionManager.floatOverlayFromWindow()
                 } label: {
-                    Label("Pop Out Overlay", systemImage: "pip.exit")
+                    Label("Back to Floating Overlay", systemImage: "pip")
                 }
             } else {
-                Button {
-                    sessionManager.dockOverlay()
-                } label: {
-                    Label("Dock Overlay in Notch", systemImage: "pip.enter")
-                }
                 switch sessionManager.overlayPresentation {
                 case .folded:
                     Button {
@@ -283,7 +278,7 @@ enum MeetsSymbol {
     }
 }
 
-/// Always the plain symbol: the notch already shows when a meeting is recording or paused.
+/// Always the plain symbol.
 struct MenuBarIconLabel: View {
     var sessionManager: SessionManager
     @Environment(\.openWindow) private var openWindow

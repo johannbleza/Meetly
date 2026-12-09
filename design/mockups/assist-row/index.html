@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Meets: overlay controls, decluttered</title>
+<style>
+  :root {
+    --panel: #1c1c1e;
+    --panel-edge: rgba(255,255,255,0.08);
+    --chip: rgba(255,255,255,0.09);
+    --chip-hover: rgba(255,255,255,0.14);
+    --field: rgba(255,255,255,0.07);
+    --text: rgba(255,255,255,0.92);
+    --text-2: rgba(255,255,255,0.62);
+    --text-3: rgba(255,255,255,0.38);
+    --accent: #0a84ff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 48px 40px 80px;
+    background: #ecebe7; color: #1d1d1f;
+    font: 14px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  }
+  h1 { font-size: 26px; margin: 0 0 6px; letter-spacing: -0.01em; }
+  .lede { color: #5b5b60; max-width: 760px; margin: 0 0 40px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(440px, 1fr)); gap: 40px 32px; }
+  .option h2 { font-size: 16px; margin: 0 0 4px; }
+  .option .tag { display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 99px; background: #d8d6cf; color: #4a4a4f; margin-left: 6px; vertical-align: 2px; }
+  .option .tag.rec { background: #0a84ff; color: white; }
+  .option p { margin: 0 0 14px; color: #55555a; font-size: 13px; max-width: 440px; }
+  .option ul { margin: 12px 0 0; padding-left: 18px; color: #55555a; font-size: 12.5px; max-width: 440px; }
+  .option li { margin: 2px 0; }
+
+  /* The overlay panel */
+  .panel {
+    width: 420px; background: var(--panel); border-radius: 18px;
+    border: 1px solid var(--panel-edge); color: var(--text);
+    box-shadow: 0 14px 40px rgba(0,0,0,0.25); overflow: hidden; position: relative;
+  }
+  .top { display: flex; align-items: center; gap: 8px; padding: 10px 14px 4px; font-size: 11.5px; color: var(--text-2); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: #ff453a; }
+  .top .sp { flex: 1; }
+  .top svg { width: 14px; height: 14px; opacity: .7; }
+  .transcript { padding: 6px 14px 12px; font-size: 14px; line-height: 1.5; color: rgba(255,255,255,0.72); }
+  .transcript p { margin: 0 0 8px; }
+  .transcript .live { color: rgba(255,255,255,0.95); font-size: 16px; font-weight: 500; }
+  .transcript .who { display:block; font-size: 11px; font-weight: 600; color: var(--text-2); margin-bottom: 1px; }
+  .hair { height: 1px; background: rgba(255,255,255,0.08); }
+  .controls { padding: 10px 10px 8px; }
+  .grabber { width: 34px; height: 4px; border-radius: 4px; background: rgba(255,255,255,0.22); margin: 6px auto 8px; }
+
+  svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+
+  .row { display: flex; align-items: center; gap: 6px; }
+  .sp { flex: 1; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px;
+    border-radius: 99px; background: var(--chip); color: var(--text); font-size: 13px; font-weight: 500; white-space: nowrap;
+  }
+  .chip.primary { background: #f2f2f2; color: #111; font-weight: 600; }
+  .chip.icon { width: 30px; padding: 0; justify-content: center; }
+  .chip.ghost { background: transparent; color: var(--text-2); }
+  .field {
+    display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 6px 0 12px;
+    border-radius: 11px; background: var(--field); color: var(--text-3); font-size: 13px;
+  }
+  .field .ph { flex: 1; }
+  .iconbtn { width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center; border-radius: 8px; color: var(--text-2); }
+  .iconbtn:hover { background: var(--chip-hover); }
+  .kbd { font-size: 10.5px; color: var(--text-3); border: 1px solid rgba(255,255,255,0.14); border-radius: 5px; padding: 0 4px; line-height: 16px; }
+  .vsep { width: 1px; height: 16px; background: rgba(255,255,255,0.12); margin: 0 2px; }
+  .menu {
+    position: absolute; right: 16px; bottom: 54px; width: 190px; padding: 5px;
+    background: #2c2c2e; border: 1px solid rgba(255,255,255,0.1); border-radius: 10px;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.45); font-size: 13px;
+  }
+  .menu div { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 6px; }
+  .menu div:first-child { background: var(--accent); color: white; }
+  .menu .k { margin-left: auto; font-size: 11px; opacity: .6; }
+  .suggest { display: flex; gap: 6px; margin-top: 8px; padding-left: 2px; }
+  .suggest .chip { height: 26px; font-size: 12px; padding: 0 10px; background: transparent; border: 1px solid rgba(255,255,255,0.12); color: var(--text-2); }
+  .cap { font-size: 11px; color: var(--text-3); text-align: center; margin-top: 6px; }
+  .bar {
+    display: flex; align-items: center; gap: 2px; height: 40px; padding: 0 5px 0 5px;
+    border-radius: 14px; background: var(--field);
+  }
+  .bar .ph { flex: 1; color: var(--text-3); font-size: 13px; padding-left: 8px; display:flex; align-items:center; gap:8px; }
+  .seg { display: flex; background: rgba(255,255,255,0.06); border-radius: 10px; padding: 3px; gap: 2px; }
+  .seg span { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; border-radius: 8px; font-size: 12.5px; font-weight: 500; color: var(--text-2); }
+  .seg span.on { background: #f2f2f2; color: #111; font-weight: 600; }
+  .ann { position: absolute; font-size: 11px; color: #ff9f0a; }
+</style>
+</head>
+<body>
+
+<svg style="display:none">
+  <symbol id="say" viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h7"/><path d="M17 14l3 3-3 3"/></symbol>
+  <symbol id="recap" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></symbol>
+  <symbol id="screen" viewBox="0 0 24 24"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><rect x="9" y="9" width="6" height="6" rx="1"/></symbol>
+  <symbol id="bm" viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4z"/></symbol>
+  <symbol id="auto" viewBox="0 0 24 24"><path d="M12 3l1.8 4.7L18.5 9.5 13.8 11.3 12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></symbol>
+  <symbol id="chat" viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></symbol>
+  <symbol id="more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></symbol>
+  <symbol id="send" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></symbol>
+  <symbol id="clip" viewBox="0 0 24 24"><path d="M21 11l-8.5 8.5a5 5 0 0 1-7-7L14 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 7"/></symbol>
+  <symbol id="hist" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M12 8v4l3 2"/></symbol>
+  <symbol id="gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
+</svg>
+
+<h1>Overlay controls: less clutter</h1>
+<p class="lede">The bottom of the overlay has seven things competing (five chips, the field, the grabber) under a transcript that's the main thing to read. Each option keeps every action reachable but shows fewer at once. They apply the same way to the notch (its hover and answer states).</p>
+
+<div class="grid" id="grid"></div>
+
+<template id="transcript">
+  <div class="top"><span class="dot"></span><span>92:04</span><span class="sp"></span><svg><use href="#hist"/></svg><svg><use href="#gear"/></svg></div>
+  <div class="transcript">
+    <p><span class="who">Speaker</span>If we get these two things done before the end of the quarter, we'll just be monitoring them and making sure they work.</p>
+    <p class="live"><span class="who">Speaker</span>We ended up losing users without an Android app, so we gave it an iOS…</p>
+  </div>
+  <div class="hair"></div>
+</template>
+
+<script>
+const T = document.getElementById('transcript').innerHTML;
+const i = (id) => `<svg><use href="#${id}"/></svg>`;
+const options = [
+  {
+    title: "Current", tag: "today",
+    text: "Five chips of nearly equal weight, then the field, then the grabber: three rows of chrome.",
+    controls: `
+      <div class="row">
+        <span class="chip primary">${i('say')}What to say</span>
+        <span class="chip">${i('recap')}Recap</span>
+        <span class="chip">${i('screen')}Screen</span>
+        <span class="sp"></span>
+        <span class="chip icon">${i('bm')}</span>
+        <span class="chip icon">${i('auto')}</span>
+      </div>
+      <div class="field" style="margin-top:8px">${i('chat')}<span class="ph">Ask anything…</span></div>`,
+  },
+  {
+    title: "A. One bar", tag: "recommended", rec: true,
+    text: "Everything in one row: the field takes the width, the quick actions become quiet icons inside it, and What to say is the one filled button at the end. One row instead of two.",
+    controls: `
+      <div class="bar">
+        <span class="ph">${i('chat')}Ask anything…</span>
+        <span class="iconbtn" title="Recap">${i('recap')}</span>
+        <span class="iconbtn" title="Ask about screen">${i('screen')}</span>
+        <span class="iconbtn" title="Bookmark">${i('bm')}</span>
+        <span class="vsep"></span>
+        <span class="chip primary" style="height:30px">${i('say')}What to say</span>
+      </div>`,
+    notes: ["Icons get tooltips; ⌘↵ still runs What to say.", "Auto moves to the settings popover (it's a per-call switch, rarely touched mid-call).", "Typing hides the icons and turns the button into Send."],
+  },
+  {
+    title: "B. Primary + more", tag: "",
+    text: "Keep a chip row, but only What to say and the field show. Recap, Screen, Bookmark and Auto live in a ··· menu with shortcuts.",
+    controls: `
+      <div class="row">
+        <span class="chip primary">${i('say')}What to say</span>
+        <div class="field" style="flex:1;height:30px;border-radius:99px">${i('chat')}<span class="ph">Ask anything…</span></div>
+        <span class="chip icon">${i('more')}</span>
+      </div>`,
+    menu: `<div class="menu"><div>${i('recap')}Recap<span class="k">⌘R</span></div><div>${i('screen')}Ask about screen<span class="k">⌘⇧S</span></div><div>${i('bm')}Bookmark<span class="k">⌘B</span></div><div>${i('auto')}Auto-answer<span class="k">Off</span></div></div>`,
+    notes: ["Calmest look; the cost is one extra click for Recap and Screen."],
+  },
+  {
+    title: "C. Quiet chips", tag: "",
+    text: "Same layout as today, but only What to say is a filled pill. The others drop their backgrounds and labels shrink; Bookmark and Auto become plain icons. Less weight, nothing moved.",
+    controls: `
+      <div class="row">
+        <span class="chip primary">${i('say')}What to say</span>
+        <span class="chip ghost">${i('recap')}Recap</span>
+        <span class="chip ghost">${i('screen')}Screen</span>
+        <span class="sp"></span>
+        <span class="iconbtn">${i('bm')}</span>
+        <span class="iconbtn">${i('auto')}</span>
+      </div>
+      <div class="field" style="margin-top:6px">${i('chat')}<span class="ph">Ask anything…</span><span class="kbd">⌘↵ what to say</span></div>`,
+    notes: ["Smallest change to build.", "Still two rows, but the eye lands on one button."],
+  },
+  {
+    title: "D. Field first, actions on focus", tag: "",
+    text: "At rest only the field shows, with What to say inside it. Clicking the field (or hovering the panel) slides the other actions in as suggestions under it.",
+    controls: `
+      <div class="field" style="height:36px">${i('chat')}<span class="ph">Ask anything…</span><span class="chip primary" style="height:26px;font-size:12px;padding:0 10px">${i('say')}What to say</span></div>
+      <div class="suggest"><span class="chip">${i('recap')}Recap</span><span class="chip">${i('screen')}Ask about screen</span><span class="chip">${i('bm')}Bookmark</span></div>
+      <div class="cap">suggestions shown while the field is focused</div>`,
+    notes: ["Most room for the transcript while you just listen.", "Hidden actions are harder to discover."],
+  },
+  {
+    title: "E. Segmented actions", tag: "",
+    text: "The three AI actions become one segmented control the full width of the panel, the field below it without an icon. Bookmark moves to the top bar beside history.",
+    controls: `
+      <div class="seg"><span class="on">${i('say')}What to say</span><span>${i('recap')}Recap</span><span>${i('screen')}Screen</span></div>
+      <div class="field" style="margin-top:8px"><span class="ph">Ask anything…</span><span class="iconbtn">${i('clip')}</span></div>`,
+    notes: ["Orderly and even; reads as one control instead of five.", "Bookmark at the top is closer to the timer it marks."],
+  },
+];
+const grid = document.getElementById('grid');
+for (const o of options) {
+  const el = document.createElement('div');
+  el.className = 'option';
+  el.innerHTML = `
+    <h2>${o.title}${o.tag ? `<span class="tag ${o.rec ? 'rec' : ''}">${o.tag}</span>` : ''}</h2>
+    <p>${o.text}</p>
+    <div class="panel">${T}<div class="controls">${o.controls}</div><div class="grabber"></div>${o.menu || ''}</div>
+    ${o.notes ? `<ul>${o.notes.map(n => `<li>${n}</li>`).join('')}</ul>` : ''}`;
+  grid.appendChild(el);
+}
+</script>
+</body>
+</html>

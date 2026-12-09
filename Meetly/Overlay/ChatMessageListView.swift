@@ -105,7 +105,7 @@ private struct ChatBubbleView: View {
                         .foregroundStyle(labelColor)
                 }
 
-                HighlightedText(text: message.text, query: highlightQuery, foreground: textColor)
+                HighlightedText(text: message.sender == .assistant ? PlainAnswerText.clean(message.text) : message.text, query: highlightQuery, foreground: textColor)
                     .multilineTextAlignment(isRightAligned ? .trailing : .leading)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
@@ -150,7 +150,7 @@ private struct ChatBubbleView: View {
         case (.assistant, .home):
             return AppTheme.bgInput.opacity(0.85)
         case (.assistant, .overlay):
-            return Color.purple.opacity(0.12)
+            return Color.white.opacity(0.08)
         }
     }
 }

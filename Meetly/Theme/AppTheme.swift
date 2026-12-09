@@ -4,7 +4,7 @@ enum AppTheme {
     /// Widest the centered page column gets (meeting lists and meeting details).
     static let pageMaxWidth: CGFloat = 1040
 
-    /// The main window's appearance setting. The overlay and notch are always dark.
+    /// The main window's appearance setting. The overlay is always dark.
     enum Mode: String, CaseIterable, Identifiable {
         case system, light, dark
 

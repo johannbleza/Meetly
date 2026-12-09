@@ -2,24 +2,6 @@ import AVFoundation
 import Foundation
 
 enum AudioFormatConverter {
-    nonisolated static func rmsEnergy(of buffer: AVAudioPCMBuffer) -> Float {
-        guard let channelData = buffer.floatChannelData else { return 0 }
-        let frameLength = Int(buffer.frameLength)
-        guard frameLength > 0 else { return 0 }
-
-        var sum: Float = 0
-        let channelCount = Int(buffer.format.channelCount)
-        for channel in 0..<channelCount {
-            let samples = channelData[channel]
-            for frame in 0..<frameLength {
-                let sample = samples[frame]
-                sum += sample * sample
-            }
-        }
-
-        return sqrt(sum / Float(frameLength * channelCount))
-    }
-
     static func copy(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
         guard let copy = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameCapacity) else {
             return nil

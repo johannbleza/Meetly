@@ -1,20 +1,15 @@
 import SwiftData
 import SwiftUI
 
-/// Picks the engine and language to transcribe a meeting's saved audio again with.
+/// Picks the language to transcribe a meeting's saved audio again in.
 struct RetranscribeSheet: View {
     let session: MeetingSession
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
 
-    /// The Whisper model's raw value, or "apple" for Apple Speech.
-    @State private var engine = ""
     @State private var language = TranscriptionLanguage.system
+    @State private var languageChoices: [(code: String, name: String)] = []
     @State private var updateSummary = true
-    /// False while Apple Speech is picked for a language it has no model for (such as Filipino).
-    @State private var appleSpeechHasLanguage = true
-
-    private static let appleSpeech = "apple"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -26,54 +21,20 @@ struct RetranscribeSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             Form {
-                Picker("Speech model", selection: $engine) {
-                    ForEach(installedModels) { model in
-                        Text("Whisper \(model.label)").tag(model.rawValue)
-                    }
-                    Text("Apple Speech").tag(Self.appleSpeech)
-                }
                 Picker("Language", selection: $language) {
                     Text(TranscriptionLanguage.displayName(for: TranscriptionLanguage.system)).tag(TranscriptionLanguage.system)
-                    if engine != Self.appleSpeech {
-                        Text(TranscriptionLanguage.displayName(for: TranscriptionLanguage.detect)).tag(TranscriptionLanguage.detect)
-                    }
                     Divider()
-                    ForEach(TranscriptionLanguage.choices, id: \.code) { choice in
+                    ForEach(languageChoices, id: \.code) { choice in
                         Text(choice.name).tag(choice.code)
+                    }
+                    // A language saved by an earlier version that isn't in the list keeps its row.
+                    if language != TranscriptionLanguage.system, !languageChoices.contains(where: { $0.code == language }) {
+                        Text(TranscriptionLanguage.displayName(for: language)).tag(language)
                     }
                 }
                 Toggle("Write a new summary afterwards", isOn: $updateSummary)
             }
             .formStyle(.columns)
-            .task(id: "\(engine)|\(language)") {
-                if engine == Self.appleSpeech {
-                    appleSpeechHasLanguage = await TranscriptionLanguage.appleSpeechSupports(language)
-                } else {
-                    appleSpeechHasLanguage = true
-                }
-            }
-            .onChange(of: language) { _, newLanguage in
-                // Picking a language Apple Speech lacks moves to Whisper, when a model is installed.
-                guard engine == Self.appleSpeech, let model = installedModels.last else { return }
-                Task {
-                    if await !TranscriptionLanguage.appleSpeechSupports(newLanguage), language == newLanguage {
-                        engine = model.rawValue
-                    }
-                }
-            }
-
-            if !appleSpeechHasLanguage {
-                Text(installedModels.isEmpty
-                    ? "Apple Speech can't transcribe \(TranscriptionLanguage.displayName(for: language)). Download a Whisper model in Settings ▸ Transcription to transcribe it."
-                    : "Apple Speech can't transcribe \(TranscriptionLanguage.displayName(for: language)). Choose a Whisper model.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if installedModels.isEmpty {
-                Text("Download a Whisper model in Settings ▸ Transcription for the most accurate results.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(AppTheme.textSecondary)
-            }
 
             HStack {
                 Spacer()
@@ -82,31 +43,22 @@ struct RetranscribeSheet: View {
                 Button("Re-transcribe") {
                     TranscriptionJobs.shared.retranscribe(
                         session,
-                        options: FileTranscriber.Options(
-                            whisperModel: WhisperModel(rawValue: engine),
-                            language: engine == Self.appleSpeech && language == TranscriptionLanguage.detect ? TranscriptionLanguage.system : language
-                        ),
+                        language: language,
                         updateSummary: updateSummary,
                         modelContext: modelContext
                     )
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(!appleSpeechHasLanguage)
             }
         }
         .padding(22)
         .frame(width: 440)
         .onAppear {
-            let options = TranscriptionJobs.defaultOptions(language: session.transcriptionLanguage)
-            engine = options.whisperModel?.rawValue ?? installedModels.last?.rawValue ?? Self.appleSpeech
-            language = options.language
+            language = TranscriptionLanguage.normalized(session.transcriptionLanguage ?? AppSettings.transcriptionLanguage)
             updateSummary = session.summary?.editedAt == nil
         }
-    }
-
-    private var installedModels: [WhisperModel] {
-        WhisperModel.allCases.filter { WhisperModelStore.shared.isInstalled($0) }
+        .task { languageChoices = await TranscriptionLanguage.choices() }
     }
 }
 
@@ -118,7 +70,6 @@ struct TranscriptionJobBanner: View {
         switch kind {
         case .importFile: "Importing recording"
         case .retranscribe: "Re-transcribing"
-        case .identifySpeakers: "Identifying speakers"
         }
     }
 

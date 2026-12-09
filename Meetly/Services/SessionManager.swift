@@ -17,10 +17,12 @@ enum OverlayPresentation: Equatable {
     case expanded
 }
 
-/// Where the overlay lives: grown out of the notch, or pulled out into its own floating panel.
+/// Where the overlay lives: its own floating panel, or an ordinary window when it's tiled.
 enum OverlayDock: Equatable {
-    case notch
     case floating
+    /// An ordinary window that can be tiled beside the call or go full screen
+    /// (`MeetingWindowController`).
+    case window
 }
 
 @MainActor
@@ -41,18 +43,15 @@ final class SessionManager {
     private(set) var liveCaptions: [LiveCaption] = []
     private(set) var transcriptHistory: [String] = []
     private(set) var activeQuestion: String?
-    private(set) var activeQuestionImages: [ChatImageAttachment] = []
-    /// Images pasted or dropped for the next question. Shared by the floating overlay and the
-    /// notch, so they carry over when the overlay docks or pops out.
-    var pendingQuestionImages: [ChatImageAttachment] = []
     /// Bumped to open the question field in whichever overlay is showing, the floating one or
-    /// the notch (after a drop, for one).
+    /// the meeting window.
     private(set) var composeRequest = 0
+    /// Bumped by the overlay settings' Reset to defaults; the overlay puts its size back.
+    private(set) var overlaySizeResetRequest = 0
     private(set) var activeAnswer: String?
     /// Overlay Q&A thread; cleared when the overlay chat is closed.
     private(set) var overlayQAMessages: [ChatMessage] = []
     private(set) var isAwaitingAnswer = false
-    private(set) var isCapturingScreen = false
     private(set) var errorMessage: String?
     private(set) var warningMessage: String?
     private(set) var needsSystemAudioPicker = false
@@ -60,9 +59,9 @@ final class SessionManager {
     private(set) var isMicrophoneMuted = false
     private(set) var sessionStartedAt: Date?
     private(set) var overlayPresentation: OverlayPresentation = .hidden
-    /// Every meeting starts in the notch; pulling the overlay out lasts until the meeting ends.
-    private(set) var overlayDock: OverlayDock = .notch
-    private(set) var aiProviderSelection: AIProvider = AppSettings.aiProvider
+    /// Every meeting starts in the floating overlay; tiling it as a window lasts until the
+    /// meeting ends or it's floated again.
+    private(set) var overlayDock: OverlayDock = .floating
     private(set) var lastCompletedSessionID: UUID?
     /// A meeting to show in the main window, asked for from outside it (a notification,
     /// Spotlight, a shortcut). The main window navigates there and clears it.
@@ -96,10 +95,6 @@ final class SessionManager {
     var debugModelContext: ModelContext? { modelContext }
     #endif
     private var partialMessageIDs: [Speaker: UUID] = [:]
-    private var micBleedFilter = MicBleedFilter()
-    private var heldMicFinals: [HeldMicFinal] = []
-    /// Newest meeting audio already covered by a final transcript, on the `systemUptime` clock.
-    private var transcribedSystemSpeechUptime: TimeInterval?
     private var lastFinalTranscriptAt: [Speaker: Date] = [:]
     private var pausedAt: Date?
     private var accumulatedPausedDuration: TimeInterval = 0
@@ -108,8 +103,7 @@ final class SessionManager {
     /// The call this recording stops with. Stays nil for meetings without a call, such as in-person ones.
     private var autoStopSource: MeetingSource?
     private var autoStopTask: Task<Void, Never>?
-    /// The summary written as a meeting stops; `stopSummarizing()` cancels it, which also ends
-    /// the command-line tool it's waiting on.
+    /// The summary written as a meeting stops; `stopSummarizing()` cancels it.
     private var summaryTask: Task<Void, Never>?
     private var idleStopTask: Task<Void, Never>?
     /// Last transcript or user action in the current recording.
@@ -123,20 +117,12 @@ final class SessionManager {
     /// Set while recording into an earlier meeting, so stopping with nothing new can put it back as it was.
     private var continuation: Continuation?
     #if DEBUG
-    /// Scripted overlay states for tuning the notch (`NotchDemoDriver`); detection stays out of the way.
-    var isNotchDemoActive = false
-    private var notchDemoTask: Task<Void, Never>?
-    /// Demo-only stand-ins: there's no saved session to attach context to.
-    var notchDemoContext: [URL] = []
+    /// Scripted overlay states for tuning the overlay (`OverlayDemoDriver`); detection stays out of the way.
+    var isOverlayDemoActive = false
+    private var overlayDemoTask: Task<Void, Never>?
     #endif
 
     private let transcriptMergePauseThreshold: TimeInterval = 3
-    /// Meeting audio older than this can't explain a new mic transcript, even if its own transcript is late.
-    private let micBleedOverlapWindow: TimeInterval = 4
-    /// Longest a mic transcript waits for the meeting-audio transcript it might duplicate.
-    private let micHoldDuration: TimeInterval = 5
-    /// Matches `WhisperSegmenter`'s end-of-speech silence: quiet this long means the utterance is over.
-    private let systemUtteranceEndSilence: TimeInterval = 0.7
     private let autoStopCountdown: TimeInterval = 15
     /// Longer than the call-ended countdown: nothing else suggests the user has left.
     private let idleStopCountdown: TimeInterval = 60
@@ -146,12 +132,6 @@ final class SessionManager {
         let segmentCountAtStart: Int
         let previousEndedAt: Date?
         let previousGapDuration: TimeInterval?
-    }
-
-    private struct HeldMicFinal {
-        let text: String
-        let receivedAt: Date
-        let spokenAt: Date?
     }
 
     var isMeetingActive: Bool {
@@ -173,15 +153,6 @@ final class SessionManager {
 
     var isAIAvailable: Bool {
         aiService.isAvailable
-    }
-
-    var aiProvider: AIProvider {
-        aiProviderSelection
-    }
-
-    func setAIProvider(_ provider: AIProvider) {
-        aiProviderSelection = provider
-        AppSettings.aiProvider = provider
     }
 
     var aiAvailabilityMessage: String? {
@@ -262,44 +233,22 @@ final class SessionManager {
         OverlayPanelController.shared.updateForPresentation(.expanded)
     }
 
-    /// Pulls the overlay out of the notch into the floating panel, e.g. to type a follow-up.
-    func popOutOverlay() {
-        guard overlayDock == .notch else { return }
+    /// Opens the meeting in its own window, which can be tiled beside the call or go full screen.
+    func openOverlayAsWindow(frame: NSRect? = nil) {
+        guard isMeetingActive, overlayDock != .window else { return }
         overlayPresentation = .expanded
-        OverlayPanelController.shared.popOut()
+        OverlayPanelController.shared.openAsWindow(frame: frame)
     }
 
-    /// Flies the floating overlay back into the notch.
-    func dockOverlay() {
-        guard overlayDock == .floating else { return }
+    /// The meeting window goes back to the floating overlay.
+    func floatOverlayFromWindow() {
+        guard overlayDock == .window else { return }
         overlayPresentation = .expanded
-        OverlayPanelController.shared.dockOverlay()
+        OverlayPanelController.shared.floatFromWindow()
     }
 
-    /// The main window was dragged into the notch: it's sucked in, and the notch opens over it
-    /// on the meeting, or on "Ready to record" when there isn't one.
-    func dockMainWindowIntoNotch() {
-        guard state != .summarizing else { return }
-        overlayDock = .notch
-        overlayPresentation = .expanded
-        // It holds the main window now, so a call that ends doesn't close it.
-        overlayShownForPrompt = false
-        OverlayPanelController.shared.dockMainWindow()
-    }
-
-    /// The main window came back out of the idle notch, which closes behind it. Like hiding
-    /// the overlay, that answers a call prompt with "not now".
-    func mainWindowLeftNotch() {
-        if let detectedMeetingPrompt {
-            suppress(detectedMeetingPrompt.source)
-            self.detectedMeetingPrompt = nil
-        }
-        overlayShownForPrompt = false
-        overlayPresentation = .hidden
-    }
-
-    /// Records where the overlay ended up. Called by `OverlayPanelController` as its handoff
-    /// animations finish, so menus and toolbars always match what's on screen.
+    /// Records where the overlay ended up. Called by `OverlayPanelController`, so menus and
+    /// toolbars always match what's on screen.
     func setOverlayDock(_ dock: OverlayDock) {
         guard overlayDock != dock else { return }
         overlayDock = dock
@@ -334,42 +283,24 @@ final class SessionManager {
         audioSourceRouter.reset()
         chatMessages = []
         liveCaptions = []
-        micBleedFilter.reset()
-        heldMicFinals = []
-        transcribedSystemSpeechUptime = nil
         transcriptHistory = []
         activeQuestion = nil
-        activeQuestionImages = []
-        pendingQuestionImages = []
         activeAnswer = nil
         overlayQAMessages = []
-        clearAskedQuestion()
-        isAutoAnswerOn = AppSettings.autoAnswerQuestions
-        lastAutoAnswerAt = nil
-        autoAnswerConversationID = nil
         overlayQAConversationID = UUID()
         partialMessageIDs.removeAll()
         lastFinalTranscriptAt.removeAll()
         pausedAt = nil
         accumulatedPausedDuration = 0
 
-        guard aiService.isAvailable else {
-            errorMessage = aiService.availabilityMessage
-                ?? "Configure \(aiService.provider.label) in Settings before starting a meeting."
-            return
-        }
-
         guard await requestMicrophonePermission() else {
             errorMessage = "Microphone permission is required to start a meeting."
             return
         }
 
-        // Whisper runs without this permission; prepare() requests it if a meeting falls back to Apple Speech.
-        if AppSettings.transcriptionEngine == .appleSpeech {
-            guard await AppleSpeechChannel.requestAuthorization() else {
-                errorMessage = "Speech recognition permission is required to transcribe meetings."
-                return
-            }
+        guard await AppleSpeechChannel.requestAuthorization() else {
+            errorMessage = "Speech recognition permission is required to transcribe meetings."
+            return
         }
 
         let session: MeetingSession
@@ -417,33 +348,21 @@ final class SessionManager {
                 warningMessage = warning
             }
 
-            if overlayDock == .floating, OverlayPanelController.shared.isFloatingVisible {
-                // Started from a popped-out prompt: meetings always start in the notch.
-                MainWindowController.shared.hideMainWindow()
-                OverlayPanelController.shared.dockOverlay()
-            } else {
-                overlayDock = .notch
-                // The main window pours up into the notch, which opens into the overlay.
-                OverlayPanelController.shared.showAbsorbingMainWindow()
-            }
+            // Meetings start in the floating overlay; the main window gives way to it.
+            overlayPresentation = .expanded
+            MainWindowController.shared.hideMainWindow()
+            OverlayPanelController.shared.startFloating()
             OverlayPanelController.shared.updateForPresentation(.expanded)
 
-            // The share picker opens once the window is in the notch, with the notch panel as
-            // its key window (`prepareForContentSharingPicker`). Opening it first left the
-            // pointer wherever the picked window was, often another display, and the genie
-            // was skipped. The window must be ordered out before the picker opens, not while
-            // it's up, or the picker cancels itself.
+            // The share picker opens with the floating overlay as its key window
+            // (`prepareForContentSharingPicker`). The main window is already ordered out: it
+            // must not be ordered out while the picker is up, or the picker cancels itself.
             if AppSettings.captureMeetingAudioByDefault {
-                await OverlayPanelController.shared.settleMainWindowIntoNotch()
                 if state == .recording {
                     await enableSystemAudioAtStart()
                 }
             }
 
-            // After the picker, which clears warningMessage on success.
-            if let notice = transcriptionService.fallbackNotice {
-                warningMessage = [warningMessage, notice].compactMap { $0 }.joined(separator: " ")
-            }
         } catch {
             errorMessage = error.localizedDescription
             await stopMeeting(saveSummary: false)
@@ -559,27 +478,12 @@ final class SessionManager {
         }
     }
 
-    /// When the last bookmark was made, so the overlay and notch can show it took.
-    private(set) var lastBookmarkAt: Date?
-
-    /// Marks this moment of the call (the bookmark in the overlay or notch, or its hot key),
-    /// with what was being said, shown in the meeting's transcript.
-    func addBookmark() {
-        guard state == .recording || state == .paused, let session = currentSession else { return }
-        let spoken = liveCaptions.last(where: { !$0.text.isEmpty })?.text
-            ?? chatMessages.last(where: { $0.kind == .transcript && !$0.text.isEmpty })?.text
-        session.addBookmark(context: spoken)
-        lastBookmarkAt = .now
-        noteRecordingActivity()
-    }
-
     func pauseMeeting() async {
         guard state == .recording else { return }
 
         await audioCaptureService.pause()
         await transcriptionService.pause()
         await audioRecorder.finishRun()
-        releaseHeldMicFinals()
         finalizePartialMessages()
         liveCaptions = []
         pausedAt = Date()
@@ -624,13 +528,11 @@ final class SessionManager {
         await audioCaptureService.stop()
         await transcriptionService.stop()
         await audioRecorder.finishRun()
-        releaseHeldMicFinals()
-        clearAskedQuestion()
 
         overlayPresentation = .hidden
-        // The overlay pours back out into the main window. Reads the dock before it's reset.
-        OverlayPanelController.shared.hideIntoMainWindow()
-        overlayDock = .notch
+        // The overlay goes away and the main window comes back.
+        OverlayPanelController.shared.returnToMainWindow()
+        overlayDock = .floating
 
         if let currentSession {
             savePartialsIfTranscriptEmpty(in: currentSession)
@@ -651,8 +553,6 @@ final class SessionManager {
         } else if let currentSession {
             currentSession.endedAt = .now
             try? modelContext?.save()
-            // Tells the remote speakers apart in the background, from the saved meeting audio.
-            TranscriptionJobs.shared.identifySpeakersAfterMeeting(currentSession)
 
             if saveSummary {
                 lastCompletedSessionID = currentSession.id
@@ -770,7 +670,7 @@ final class SessionManager {
     /// Brings prompts and auto-stop in line with the current call. Safe to run at any time.
     private func reconcileDetection() {
         #if DEBUG
-        if isNotchDemoActive { return }
+        if isOverlayDemoActive { return }
         #endif
         let activeMeeting = meetingDetector.activeMeeting
 
@@ -931,68 +831,20 @@ final class SessionManager {
         overlayQAMessages = []
         activeAnswer = nil
         activeQuestion = nil
-        activeQuestionImages = []
         isAwaitingAnswer = false
-    }
-
-    // MARK: - Context
-
-    /// Files and folders the AI may read for the meeting being recorded, saved with it.
-    var contextItems: [URL] {
-        #if DEBUG
-        if currentSession == nil, !notchDemoContext.isEmpty { return notchDemoContext }
-        #endif
-        return currentSession?.contextItems ?? []
-    }
-
-    func addContext() async {
-        guard let session = currentSession else { return }
-        noteRecordingActivity()
-        let urls = await ContextPicker.pick()
-        noteRecordingActivity()
-        session.addContext(urls)
-    }
-
-    /// Files and folders dropped on the overlay or the notch.
-    func addContext(_ urls: [URL]) {
-        guard let session = currentSession, !urls.isEmpty else { return }
-        session.addContext(urls)
-        noteRecordingActivity()
     }
 
     func requestComposer() {
         composeRequest += 1
     }
 
-    /// A drop on the floating overlay or the notch: images go with the next question, files and
-    /// folders are attached to the meeting. Dropped while idle, it starts a recording first (with
-    /// the usual share picker) and attaches to that. The question field opens, then the chips
-    /// pop into it.
-    func attachDropped(_ dropped: DroppedAttachments) async {
-        guard !dropped.isEmpty else { return }
-        if state == .idle {
-            await startMeeting()
-        }
-        guard isMeetingActive else { return }
-        requestComposer()
-        try? await Task.sleep(for: .milliseconds(160))
-        withAnimation(AttachmentMotion.pop) {
-            pendingQuestionImages.append(contentsOf: dropped.images)
-            addContext(dropped.contextItems)
-        }
-    }
-
-    /// Whether a drop would be taken now: during a recording, or while idle (it starts one).
-    var canTakeDrop: Bool {
-        isMeetingActive || (state == .idle && !isStartingMeeting)
-    }
-
-    func removeContext(_ url: URL) {
-        #if DEBUG
-        notchDemoContext.removeAll { $0 == url }
-        #endif
-        currentSession?.removeContext(url)
-        noteRecordingActivity()
+    /// The overlay settings' Reset to defaults: the translucent background, 100% text, and the
+    /// overlay's default size. Hiding from screen share is left as it is, so a reset never
+    /// shows the overlay in a call unnoticed.
+    func resetOverlayAppearance() {
+        AppSettings.overlaySolidBackground = false
+        UserDefaults.standard.removeObject(forKey: AppSettings.overlayTextScaleKey)
+        overlaySizeResetRequest += 1
     }
 
     // MARK: - Chat history
@@ -1013,176 +865,44 @@ final class SessionManager {
         overlayQAConversationID = UUID()
         overlayQAMessages = messages
         activeQuestion = lastQuestion.text
-        activeQuestionImages = []
         activeAnswer = messages.last?.kind == .assistantAnswer ? messages.last?.text : nil
         if overlayPresentation == .hidden {
             showOverlay()
         }
     }
 
-    // MARK: - Questions asked of the user
+    // MARK: - Help me now
 
-    /// A question the other side just asked, offered in the overlay and the notch with an Answer
-    /// button (or answered on its own in auto-answer mode). Its text is someone else's words:
-    /// shown to the user, never put in the instruction to the AI.
-    struct AskedQuestion: Equatable {
-        let id: UUID
-        var text: String
-        let askedAt: Date
+    var canHelpMeNow: Bool {
+        isMeetingActive && !isAwaitingAnswer
     }
 
-    private(set) var askedQuestion: AskedQuestion?
-    /// Answers each detected question without a click. Starts from the setting each meeting;
-    /// the Auto chip flips it for this call.
-    private(set) var isAutoAnswerOn = AppSettings.autoAnswerQuestions
-    private var autoAnswerTask: Task<Void, Never>?
-    private var askedQuestionExpiryTask: Task<Void, Never>?
-    private var lastAutoAnswerAt: Date?
-    /// The overlay conversation an automatic answer is being written into, so a newer question
-    /// can replace it but never a question the user asked themselves.
-    private var autoAnswerConversationID: UUID?
-    /// Words the user has said since the question: answering it out loud clears the card.
-    private var wordsSpokenSinceQuestion = 0
-
-    private static let askedQuestionLifetime: TimeInterval = 60
-    private static let answeredAloudWordCount = 20
-    /// After the other side's last words, so a question still being said isn't answered half heard.
-    private static let autoAnswerGrace: Duration = .milliseconds(1500)
-    private static let autoAnswerMinimumInterval: TimeInterval = 10
-
-    func setAutoAnswer(_ isOn: Bool) {
-        isAutoAnswerOn = isOn
-        noteRecordingActivity()
-        if isOn { scheduleAutoAnswer() } else { autoAnswerTask?.cancel() }
-    }
-
-    private var isAutoAnswerInFlight: Bool {
-        isAwaitingAnswer && autoAnswerConversationID == overlayQAConversationID
-    }
-
-    /// Whether the Answer button (or its hot key) can answer now: nothing else is being answered,
-    /// except an automatic answer, which a newer question may replace.
-    var canAnswerAskedQuestion: Bool {
-        state == .recording || state == .paused ? (!isAwaitingAnswer || isAutoAnswerInFlight) : false
-    }
-
-    /// Answers the question the other side asked: the detected one, or else their last turn.
-    /// The AI gets a fixed instruction pointing at the transcript; the question's words are
-    /// only shown, because anyone on the call can say anything.
-    func answerAskedQuestion(automatic: Bool = false) async {
-        guard isMeetingActive, canAnswerAskedQuestion else { return }
-        let quote = askedQuestion?.text
-            ?? chatMessages.last(where: { $0.kind == .transcript && $0.sender == .other && !$0.text.isEmpty })?.text
-        guard quote != nil || !automatic else { return }
-        if isAwaitingAnswer {
-            // Only an automatic answer gets here: the newer question wins.
-            dismissActiveAnswer()
-        }
-        clearAskedQuestion()
+    /// The overlay's one "help me" verb (its prominent button, ⌘↵, and the hot key): suggests
+    /// what to say next.
+    func helpMeNow() async {
+        guard canHelpMeNow else { return }
         if overlayPresentation == .hidden {
             showOverlay()
         }
-        if automatic { lastAutoAnswerAt = .now }
-        let conversationID = overlayQAConversationID
-        autoAnswerConversationID = automatic ? conversationID : nil
-        await askQuestion(
-            OverlayQuickPrompt.answerTheirQuestionLabel,
-            instruction: OverlayQuickPrompt.answerTheirQuestion,
-            shownAs: quote.map { "“\(Self.shortened($0))”" }
-        )
+        await askQuestion(OverlayQuickPrompt.whatToSay)
     }
 
-    func dismissAskedQuestion() {
-        clearAskedQuestion()
-    }
-
-    private func clearAskedQuestion() {
-        askedQuestion = nil
-        autoAnswerTask?.cancel()
-        askedQuestionExpiryTask?.cancel()
-    }
-
-    private static func shortened(_ text: String) -> String {
-        text.count > 160 ? "…" + text.suffix(159) : text
-    }
-
-    /// Called with the other side's whole turn so far (finals merged within 3 s), after each final.
-    private func noteOtherSpeakerTurn(_ turn: String) {
-        if let question = QuestionDetector.question(in: turn) {
-            if var asked = askedQuestion,
-               question == asked.text || question.hasPrefix(asked.text) || asked.text.hasSuffix(question) {
-                // The same question, maybe heard more of it.
-                asked.text = question.count > asked.text.count ? question : asked.text
-                askedQuestion = asked
-            } else {
-                askedQuestion = AskedQuestion(id: UUID(), text: question, askedAt: .now)
-                wordsSpokenSinceQuestion = 0
-                scheduleAskedQuestionExpiry()
-            }
-        }
-        // More words from them push the auto answer back until they've finished.
-        scheduleAutoAnswer()
-    }
-
-    private func noteOwnSpeech(_ text: String) {
-        guard askedQuestion != nil else { return }
-        wordsSpokenSinceQuestion += text.split(whereSeparator: \.isWhitespace).count
-        if wordsSpokenSinceQuestion >= Self.answeredAloudWordCount {
-            clearAskedQuestion()
-        }
-    }
-
-    private func scheduleAskedQuestionExpiry() {
-        askedQuestionExpiryTask?.cancel()
-        guard let id = askedQuestion?.id else { return }
-        askedQuestionExpiryTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(Self.askedQuestionLifetime))
-            guard let self, !Task.isCancelled, askedQuestion?.id == id else { return }
-            clearAskedQuestion()
-        }
-    }
-
-    private func scheduleAutoAnswer() {
-        autoAnswerTask?.cancel()
-        guard isAutoAnswerOn, let id = askedQuestion?.id else { return }
-        autoAnswerTask = Task { [weak self] in
-            try? await Task.sleep(for: Self.autoAnswerGrace)
-            // Waits while they're still talking, a question the user asked is being answered,
-            // or the last automatic answer was moments ago; the expiry ends the wait.
-            while let self, !Task.isCancelled, askedQuestion?.id == id {
-                let otherIsSpeaking = liveCaptions.contains { $0.speaker == .other && !$0.text.isEmpty }
-                let tooSoon = lastAutoAnswerAt.map { Date.now.timeIntervalSince($0) < Self.autoAnswerMinimumInterval } ?? false
-                // Hidden means the user put the overlay away: the card waits for them instead.
-                if state == .recording, !otherIsSpeaking, !tooSoon, canAnswerAskedQuestion,
-                   overlayPresentation != .hidden, !isCapturingScreen {
-                    // Not awaited here: answering clears the card, which cancels this task,
-                    // and that would cancel the AI request with it.
-                    Task { await self.answerAskedQuestion(automatic: true) }
-                    return
-                }
-                try? await Task.sleep(for: .milliseconds(500))
-            }
-        }
+    /// Rewrites the latest overlay answer (Shorter, Bullets, Longer). Asked in the same chat, so
+    /// the answer reaches the AI as history; the instruction itself is fixed.
+    func reshapeAnswer(_ reshape: AnswerReshape) async {
+        guard isMeetingActive, !isAwaitingAnswer,
+              overlayQAMessages.last?.kind == .assistantAnswer else { return }
+        await askQuestion(reshape.label, instruction: reshape.instruction)
     }
 
     func askQuestion(
         _ text: String,
-        images: [ChatImageAttachment] = [],
         instruction: String? = nil,
         shownAs: String? = nil
     ) async {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || !images.isEmpty, isMeetingActive else { return }
+        let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty, isMeetingActive else { return }
         noteRecordingActivity()
-
-        let question = trimmed.isEmpty
-            ? (images.count > 1
-                ? "What can you tell me about these images?"
-                : "What can you tell me about this image?")
-            : trimmed
-        if instruction == nil {
-            autoAnswerConversationID = nil
-        }
 
         let conversationID = overlayQAConversationID
         let conversationHistory = MeetingContextBuilder.conversationHistoryText(from: overlayQAMessages)
@@ -1191,27 +911,15 @@ final class SessionManager {
         let userMessage = ChatMessage(
             kind: .userQuestion,
             sender: .user,
-            text: question,
-            imageAttachments: images
+            text: question
         )
         chatMessages.append(userMessage)
         overlayQAMessages.append(userMessage)
         activeQuestion = shownAs ?? question
-        activeQuestionImages = images
         activeAnswer = nil
 
-        let context = askedSession?.existingContextItems ?? []
-        let needsTools = !images.isEmpty || !context.isEmpty
-        if needsTools, aiService.toolAgent == nil {
-            let message = AIService.toolsUnavailableMessage(images: !images.isEmpty)
-            errorMessage = message
-            appendOverlayAnswer(message, conversationID: conversationID)
-            return
-        }
-
-        guard aiService.isAvailable || needsTools else {
-            let message = aiService.availabilityMessage
-                ?? "Configure \(aiService.provider.label) in Settings before asking questions."
+        guard aiService.isAvailable else {
+            let message = aiService.availabilityMessage ?? "Apple Intelligence is unavailable on this Mac."
             errorMessage = message
             appendOverlayAnswer(message, conversationID: conversationID)
             return
@@ -1224,13 +932,10 @@ final class SessionManager {
             let answer = try await aiService.answerQuestion(
                 transcript: transcript,
                 question: instruction ?? question,
-                images: images,
-                context: context,
                 conversationHistory: conversationHistory,
                 duringCall: true
             ) { [weak self] partial in
                 // Shown as it's written; `isAwaitingAnswer` stays on until the final answer is saved.
-                // Empty when a fallback AI takes over: back to "Thinking…".
                 guard let self, conversationID == overlayQAConversationID, isAwaitingAnswer else { return }
                 activeAnswer = partial.isEmpty ? nil : partial
             }
@@ -1238,7 +943,6 @@ final class SessionManager {
             askedSession?.appendQAExchange(
                 question: question,
                 askedAt: askedAt,
-                imageCount: images.count,
                 answer: answer,
                 context: modelContext
             )
@@ -1256,73 +960,6 @@ final class SessionManager {
         }
     }
 
-    /// Captures the display shared for meeting audio, opening the share picker first if there
-    /// isn't one yet, or if the shared display isn't the screen the user is on. Failures are shown in the overlay chat and return nil.
-    func captureScreenForQuestion() async -> ChatImageAttachment? {
-        guard state == .recording, !isAwaitingAnswer, !isCapturingScreen else { return nil }
-        isCapturingScreen = true
-        defer { isCapturingScreen = false }
-        noteRecordingActivity()
-
-        // Read before any picker can move the pointer: the screen the user clicked from.
-        let targetDisplayID = DisplayLocator.displayUnderPointer()
-
-        if !audioCaptureService.canCaptureScreenshot {
-            await enableSystemAudio()
-            guard audioCaptureService.canCaptureScreenshot else {
-                showScreenCaptureFailure("Choose a display in the share picker so Meets can capture your screen.")
-                return nil
-            }
-        } else if let targetDisplayID,
-                  let capturedDisplayID = audioCaptureService.capturedDisplayID,
-                  capturedDisplayID != targetDisplayID {
-            // The stream only covers the display picked for meeting audio, and another display
-            // can't be captured without the picker's approval. Ask to switch it to this screen.
-            isPickingSystemAudio = true
-            prepareForContentSharingPicker()
-            do {
-                try await audioCaptureService.changeCapturedDisplayViaPicker()
-            } catch {
-                isPickingSystemAudio = false
-                noteRecordingActivity()
-                showScreenCaptureFailure(
-                    "Meets can only capture the display shared for meeting audio. Choose this screen in the share picker to capture it."
-                )
-                return nil
-            }
-            isPickingSystemAudio = false
-            noteRecordingActivity()
-        }
-
-        OverlayPanelController.shared.setHiddenForCapture(true)
-        defer { OverlayPanelController.shared.setHiddenForCapture(false) }
-        // Give the window server time to redraw without the overlay or the share picker.
-        try? await Task.sleep(for: .milliseconds(150))
-
-        do {
-            let image = try await audioCaptureService.captureScreenshot()
-            guard let attachment = ClipboardImageReader.attachment(from: image) else {
-                showScreenCaptureFailure("Couldn't process the screenshot.")
-                return nil
-            }
-            return attachment
-        } catch {
-            showScreenCaptureFailure("Couldn't capture your screen: \(error.localizedDescription)")
-            return nil
-        }
-    }
-
-    private func showScreenCaptureFailure(_ message: String) {
-        let question = "Ask about my screen"
-        let userMessage = ChatMessage(kind: .userQuestion, sender: .user, text: question)
-        chatMessages.append(userMessage)
-        overlayQAMessages.append(userMessage)
-        activeQuestion = question
-        activeQuestionImages = []
-        activeAnswer = nil
-        appendOverlayAnswer(message, conversationID: overlayQAConversationID)
-    }
-
     private func appendOverlayAnswer(_ text: String, conversationID: UUID) {
         guard conversationID == overlayQAConversationID else { return }
         activeAnswer = text
@@ -1335,13 +972,6 @@ final class SessionManager {
         let sender: ChatMessageSender = speaker == .me ? .me : .other
         guard text != "…" else { return }
         noteRecordingActivity()
-
-        if speaker == .other {
-            micBleedFilter.recordSystemText(text, isFinal: false)
-            discardMicBleed()
-        } else if shouldHideMicPartial(text) {
-            return
-        }
 
         showCaption(text, for: sender)
 
@@ -1364,91 +994,7 @@ final class SessionManager {
     private func handleFinalTranscript(text: String, speaker: Speaker, spokenAt: Date?) {
         noteRecordingActivity()
 
-        switch speaker {
-        case .other:
-            micBleedFilter.recordSystemText(text, isFinal: true)
-            discardMicBleed()
-            commitFinalTranscript(text: text, speaker: .other, timestamp: .now, spokenAt: spokenAt)
-            markSystemTranscriptCaughtUpIfQuiet()
-        case .me:
-            if micBleedFilter.isBleed(text) {
-                discardMicPartial()
-            } else if isSystemTranscriptBehind {
-                // The transcript this might duplicate hasn't been decoded yet. Wait for it
-                // rather than show a "You" line that would then have to be taken back.
-                discardMicPartial()
-                holdMicFinal(text, spokenAt: spokenAt)
-            } else {
-                commitFinalTranscript(text: text, speaker: .me, timestamp: .now, spokenAt: spokenAt)
-            }
-        }
-    }
-
-    /// Mic captions wait while meeting audio is untranscribed, unless the user was already
-    /// talking: speaker bleed starts with the meeting audio, never ahead of it.
-    private func shouldHideMicPartial(_ text: String) -> Bool {
-        if micBleedFilter.isBleed(text) {
-            discardMicPartial()
-            return true
-        }
-        return partialMessageIDs[.me] == nil && isSystemTranscriptBehind
-    }
-
-    private var isSystemTranscriptBehind: Bool {
-        guard let lastSpeech = audioSourceRouter.lastSystemSpeechUptime,
-              ProcessInfo.processInfo.systemUptime - lastSpeech <= micBleedOverlapWindow else {
-            return false
-        }
-        guard let transcribedSystemSpeechUptime else { return true }
-        return lastSpeech > transcribedSystemSpeechUptime
-    }
-
-    /// Once a final covers all the meeting audio heard so far, anything still held didn't match it,
-    /// so it's the user's own speech.
-    private func markSystemTranscriptCaughtUpIfQuiet() {
-        guard let lastSpeech = audioSourceRouter.lastSystemSpeechUptime,
-              ProcessInfo.processInfo.systemUptime - lastSpeech >= systemUtteranceEndSilence else {
-            return
-        }
-        transcribedSystemSpeechUptime = lastSpeech
-        releaseHeldMicFinals()
-    }
-
-    private func discardMicBleed() {
-        heldMicFinals.removeAll { micBleedFilter.isBleed($0.text) }
-        if let caption = liveCaptions.first(where: { $0.speaker == .me }),
-           micBleedFilter.isBleed(caption.text) {
-            discardMicPartial()
-        }
-    }
-
-    private func discardMicPartial() {
-        if let id = partialMessageIDs[.me] {
-            chatMessages.removeAll { $0.id == id }
-        }
-        partialMessageIDs[.me] = nil
-        removeCaption(for: .me)
-    }
-
-    private func holdMicFinal(_ text: String, spokenAt: Date?) {
-        let held = HeldMicFinal(text: text, receivedAt: .now, spokenAt: spokenAt)
-        heldMicFinals.append(held)
-        Task { [weak self, micHoldDuration] in
-            try? await Task.sleep(for: .seconds(micHoldDuration))
-            self?.releaseExpiredMicFinals()
-        }
-    }
-
-    private func releaseExpiredMicFinals() {
-        let expired = heldMicFinals.filter { Date().timeIntervalSince($0.receivedAt) >= micHoldDuration }
-        heldMicFinals.removeAll { Date().timeIntervalSince($0.receivedAt) >= micHoldDuration }
-        expired.forEach { commitFinalTranscript(text: $0.text, speaker: .me, timestamp: $0.receivedAt, spokenAt: $0.spokenAt) }
-    }
-
-    private func releaseHeldMicFinals() {
-        let held = heldMicFinals
-        heldMicFinals = []
-        held.forEach { commitFinalTranscript(text: $0.text, speaker: .me, timestamp: $0.receivedAt, spokenAt: $0.spokenAt) }
+        commitFinalTranscript(text: text, speaker: speaker, timestamp: .now, spokenAt: spokenAt)
     }
 
     private func showCaption(_ text: String, for sender: ChatMessageSender) {
@@ -1475,15 +1021,6 @@ final class SessionManager {
 
         partialMessageIDs[speaker] = nil
         lastFinalTranscriptAt[speaker] = .now
-
-        switch speaker {
-        case .other:
-            if let index = lastFinalizedTranscriptIndex(for: .other) {
-                noteOtherSpeakerTurn(chatMessages[index].text)
-            }
-        case .me:
-            noteOwnSpeech(text)
-        }
 
         let segment = TranscriptSegment(
             text: text,
@@ -1585,7 +1122,9 @@ final class SessionManager {
     private func generateSummary(for session: MeetingSession) async {
         guard let modelContext else { return }
 
-        guard !MeetingContextBuilder.transcriptText(for: session).isEmpty else { return }
+        // Without Apple Intelligence the meeting keeps its transcript and can be summarized later.
+        guard aiService.isAvailable,
+              !MeetingContextBuilder.transcriptText(for: session).isEmpty else { return }
         let transcript = MeetingContextBuilder.summaryInput(for: session)
 
         do {
@@ -1639,20 +1178,20 @@ final class SessionManager {
 }
 
 #if DEBUG
-// MARK: - Notch demo
+// MARK: - Overlay demo
 
 extension SessionManager {
-    private static let notchDemoAnswer =
+    private static let overlayDemoAnswer =
         "Confirm the scope out loud: \"So release one is sign-in and billing, and platform owns the migration.\" "
         + "Then ask who signs off on the billing cutover date, since nobody has claimed it yet."
 
-    /// Puts the overlay into a scripted state without audio, the store or the AI tools, so the
-    /// notch can be recorded and tuned. Driven by `NotchDemoDriver`.
-    func debugApplyNotchDemo(_ step: String) {
+    /// Puts the overlay into a scripted state without audio, the store or the AI tools, so it
+    /// can be recorded and tuned. Driven by `OverlayDemoDriver`.
+    func debugApplyOverlayDemo(_ step: String) {
         switch step {
         case "idle", "detected":
-            notchDemoTask?.cancel()
-            resetNotchDemoTranscript()
+            overlayDemoTask?.cancel()
+            resetOverlayDemoTranscript()
             state = .idle
             sessionStartedAt = nil
             errorMessage = nil
@@ -1661,8 +1200,8 @@ extension SessionManager {
                 : nil
             showOverlay()
         case "recording":
-            notchDemoTask?.cancel()
-            resetNotchDemoTranscript()
+            overlayDemoTask?.cancel()
+            resetOverlayDemoTranscript()
             detectedMeetingPrompt = nil
             state = .recording
             sessionStartedAt = Date().addingTimeInterval(-754)
@@ -1670,44 +1209,36 @@ extension SessionManager {
                 showOverlay()
             }
         case "speak":
-            playNotchDemoSpeech(
+            playOverlayDemoSpeech(
                 "Thanks everyone for joining. Before we get into the roadmap, can we agree on what ships in the first release and who owns the migration?",
                 speaker: .other
             )
         case "speakMe":
-            playNotchDemoSpeech(
+            playOverlayDemoSpeech(
                 "I think the migration should stay with the platform team, and we keep the release scoped to sign-in and billing.",
                 speaker: .me
             )
         case "final":
-            notchDemoTask?.cancel()
-            finalizeNotchDemoCaptions()
-        case "question":
-            // The card a question from the other side raises; "noQuestion" takes it away.
-            askedQuestion = AskedQuestion(
-                id: UUID(),
-                text: "How long do you think the migration will take?",
-                askedAt: .now
-            )
-        case "noQuestion":
-            askedQuestion = nil
+            overlayDemoTask?.cancel()
+            finalizeOverlayDemoCaptions()
+        case "compose":
+            // Opens the question field, empty, in whichever overlay is showing.
+            composeRequest += 1
         case "ask":
             activeQuestion = OverlayQuickPrompt.whatToSay
-            activeQuestionImages = []
-            activeAnswer = nil
+                activeAnswer = nil
             isAwaitingAnswer = true
         case "answer":
-            notchDemoTask?.cancel()
+            overlayDemoTask?.cancel()
             isAwaitingAnswer = false
-            activeAnswer = Self.notchDemoAnswer
+            activeAnswer = Self.overlayDemoAnswer
         case "askAI":
-            // The real AI path (fallback, streaming, live model) on a canned transcript. Nothing is
-            // saved. Launch with `-claudeModel x -claudeLiveModel x` to make Claude fail.
-            notchDemoTask?.cancel()
+            // The real AI path (streaming, the during-call rule) on a canned transcript. Nothing is saved.
+            overlayDemoTask?.cancel()
             activeQuestion = OverlayQuickPrompt.whatToSay
             activeAnswer = nil
             isAwaitingAnswer = true
-            notchDemoTask = Task { @MainActor [weak self] in
+            overlayDemoTask = Task { @MainActor [weak self] in
                 guard let self else { return }
                 let started = Date.now
                 let answer: String
@@ -1723,18 +1254,18 @@ extension SessionManager {
                 } catch {
                     answer = "Error: \(error.localizedDescription)"
                 }
-                NSLog("MeetlyDemo askAI %.2fs by %@: %@", Date.now.timeIntervalSince(started), aiService.lastAnsweredBy?.label ?? "none", answer)
+                NSLog("MeetlyDemo askAI %.2fs: %@", Date.now.timeIntervalSince(started), answer)
                 activeAnswer = answer
                 isAwaitingAnswer = false
             }
         case "answerStream":
-            // Writes the answer a few words at a time, at the pace Claude streams it, with
+            // Writes the answer a few words at a time, as a streamed answer arrives, with
             // `isAwaitingAnswer` on until the end like a real streamed answer.
-            notchDemoTask?.cancel()
+            overlayDemoTask?.cancel()
             activeAnswer = nil
             isAwaitingAnswer = true
-            let words = Self.notchDemoAnswer.split(separator: " ")
-            notchDemoTask = Task { @MainActor [weak self] in
+            let words = Self.overlayDemoAnswer.split(separator: " ")
+            overlayDemoTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(900))
                 for count in stride(from: 3, through: words.count + 2, by: 3) {
                     guard let self, !Task.isCancelled else { return }
@@ -1742,9 +1273,29 @@ extension SessionManager {
                     try? await Task.sleep(for: .milliseconds(70))
                 }
                 guard let self, !Task.isCancelled else { return }
-                activeAnswer = Self.notchDemoAnswer
+                activeAnswer = Self.overlayDemoAnswer
                 isAwaitingAnswer = false
             }
+        case "answers":
+            // Three answered questions, for the answer card's pager.
+            overlayDemoTask?.cancel()
+            let pairs = [
+                (OverlayQuickPrompt.recap, "You agreed to scope the first release to sign-in and billing. Platform owns the migration."),
+                ("Who owns the release notes?", "Nobody yet. Priya offered to draft them if design sends screenshots by Friday."),
+                (OverlayQuickPrompt.whatToSay, Self.overlayDemoAnswer),
+            ]
+            overlayQAMessages = pairs.flatMap { question, answer in
+                [
+                    ChatMessage(kind: .userQuestion, sender: .user, text: question),
+                    ChatMessage(kind: .assistantAnswer, sender: .assistant, text: answer),
+                ]
+            }
+            activeQuestion = pairs.last?.0
+            activeAnswer = pairs.last?.1
+            isAwaitingAnswer = false
+        case "reshape":
+            // The real Shorter chip on the current answer (asks the AI; saved only with a meeting).
+            Task { await reshapeAnswer(.shorter) }
         case "dismiss":
             dismissActiveAnswer()
         case "countdown":
@@ -1760,83 +1311,19 @@ extension SessionManager {
             isMicrophoneMuted.toggle()
         case "mainWindow":
             MainWindowController.shared.showMainWindow()
-        case "windowToNotch":
-            // A meeting starting from the main window: it's sucked up into the notch.
-            notchDemoTask?.cancel()
-            resetNotchDemoTranscript()
-            detectedMeetingPrompt = nil
-            state = .recording
-            sessionStartedAt = Date().addingTimeInterval(-754)
-            overlayPresentation = .expanded
-            overlayDock = .notch
-            OverlayPanelController.shared.showAbsorbingMainWindow()
-        case "notchToWindow":
-            // The meeting stopping: the main window pours back out of the notch.
-            notchDemoTask?.cancel()
-            overlayPresentation = .hidden
-            OverlayPanelController.shared.hideIntoMainWindow()
-            overlayDock = .notch
-            resetNotchDemoTranscript()
-            state = .idle
-            sessionStartedAt = nil
-        case "windowDock":
-            // The main window dropped on the notch, as if dragged there by its title bar.
-            dockMainWindowIntoNotch()
-        case "dropNear", "dropOver", "dropEnd":
-            // A file dragged toward the notch, then over it, then away (no real drag).
-            OverlayPanelController.shared.notch.debugDropStage =
-                step == "dropNear" ? .near : step == "dropOver" ? .over : NotchModel.DropStage.none
-        case "attach":
-            // As if two files and a screenshot were dropped: the field opens with chips above it.
-            let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            withAnimation(AttachmentMotion.pop) {
-                notchDemoContext = [root.appending(path: "CLAUDE.md"), root.appending(path: "design")]
-                if let icon = NSImage(named: NSImage.applicationIconName),
-                   let cg = icon.cgImage(forProposedRect: nil, context: nil, hints: nil),
-                   let image = ClipboardImageReader.attachment(from: cg) {
-                    pendingQuestionImages = [image]
-                }
-            }
-            requestComposer()
-        case "detach":
-            withAnimation(AttachmentMotion.pop) {
-                notchDemoContext = []
-                pendingQuestionImages = []
-            }
-        case "popOut":
-            popOutOverlay()
-        case "dock":
-            dockOverlay()
-        case "tearOff":
-            // Pulled down and out of the notch, held a moment, let go: it comes out.
-            OverlayPanelController.shared.notch.debugScriptedPull([
-                (0, .zero), (0.7, CGSize(width: 80, height: 260)), (1.0, CGSize(width: 80, height: 260)),
-            ])
-        case "tearHold":
-            // Held still right where the notch gave way, then pulled out: it must still be drawn.
-            OverlayPanelController.shared.notch.debugScriptedPull([
-                (0, .zero), (0.1, CGSize(width: 0, height: 28.2)), (0.75, CGSize(width: 0, height: 28.2)),
-                (1.35, CGSize(width: 60, height: 260)), (1.6, CGSize(width: 60, height: 260)),
-            ])
-        case "tearFlick":
-            // A quick flick down: it comes out with the throw.
-            OverlayPanelController.shared.notch.debugScriptedPull([
-                (0, .zero), (0.08, CGSize(width: 0, height: 70)),
-            ])
-        case "tearCancel":
-            // Pulled a little, held, let go: it's swallowed back and the notch reopens.
-            OverlayPanelController.shared.notch.debugScriptedPull([
-                (0, .zero), (0.6, CGSize(width: 10, height: 75)), (1.0, CGSize(width: 10, height: 75)),
-            ])
-        case "tearBack":
-            // Pulled partway, pushed back up, let go: it goes back in as it's pushed.
-            OverlayPanelController.shared.notch.debugScriptedPull([
-                (0, .zero), (0.5, CGSize(width: 0, height: 120)), (0.8, CGSize(width: 0, height: 120)),
-                (1.3, CGSize(width: 0, height: 10)), (1.5, CGSize(width: 0, height: 10)),
-            ])
+        case "window":
+            // The meeting in its own window.
+            openOverlayAsWindow()
+        case "windowFull":
+            OverlayPanelController.shared.debugToggleMeetingWindowFullScreen()
+        case "windowFloat":
+            floatOverlayFromWindow()
+        case "windowNarrow":
+            openOverlayAsWindow()
+            MeetingWindowController.shared.debugShowNarrow()
         case "picker":
             // The real share-picker path a meeting start takes with the main window hidden, so
-            // the overlay (here, the notch) has to be the picker's key window. Records nothing.
+            // the floating overlay has to be the picker's key window. Records nothing.
             MainWindowController.shared.hideMainWindow()
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -1849,9 +1336,9 @@ extension SessionManager {
         case "hide":
             hideOverlay()
         case "stop":
-            notchDemoTask?.cancel()
+            overlayDemoTask?.cancel()
             hideOverlay()
-            resetNotchDemoTranscript()
+            resetOverlayDemoTranscript()
             state = .idle
             sessionStartedAt = nil
         default:
@@ -1859,10 +1346,10 @@ extension SessionManager {
         }
     }
 
-    private func playNotchDemoSpeech(_ text: String, speaker: ChatMessageSender) {
-        notchDemoTask?.cancel()
-        finalizeNotchDemoCaptions()
-        notchDemoTask = Task { @MainActor [weak self] in
+    private func playOverlayDemoSpeech(_ text: String, speaker: ChatMessageSender) {
+        overlayDemoTask?.cancel()
+        finalizeOverlayDemoCaptions()
+        overlayDemoTask = Task { @MainActor [weak self] in
             let words = text.split(separator: " ")
             for count in 1...words.count {
                 try? await Task.sleep(for: .milliseconds(170))
@@ -1871,18 +1358,18 @@ extension SessionManager {
             }
             try? await Task.sleep(for: .milliseconds(600))
             guard let self, !Task.isCancelled else { return }
-            self.finalizeNotchDemoCaptions()
+            self.finalizeOverlayDemoCaptions()
         }
     }
 
-    private func finalizeNotchDemoCaptions() {
+    private func finalizeOverlayDemoCaptions() {
         for caption in liveCaptions {
             chatMessages.append(ChatMessage(kind: .transcript, sender: caption.speaker, text: caption.text))
         }
         liveCaptions = []
     }
 
-    private func resetNotchDemoTranscript() {
+    private func resetOverlayDemoTranscript() {
         chatMessages = []
         liveCaptions = []
         activeQuestion = nil

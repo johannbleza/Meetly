@@ -17,8 +17,7 @@ nonisolated enum AppStoragePaths {
 
     #if DEBUG
     /// Debug builds launched with `-MeetlyStoreRoot <folder>` keep meetings, audio and every other
-    /// file there instead, so end-to-end tests never touch the real meetings. Whisper models stay
-    /// in the real folder so tests don't download them again.
+    /// file there instead, so end-to-end tests never touch the real meetings.
     static let debugRootOverride: URL? = UserDefaults.standard.string(forKey: "MeetlyStoreRoot")
         .flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true) }
     #endif
@@ -27,24 +26,18 @@ nonisolated enum AppStoragePaths {
         root.appending(path: storeFileName)
     }
 
-    /// Images dragged into a meeting page with no file behind them (from a browser, say),
-    /// saved so they can be attached as context like any other file.
-    static var droppedImages: URL {
-        root.appending(path: "DroppedImages", directoryHint: .isDirectory)
-    }
-
     /// Saved meeting audio, one folder per meeting (`MeetingAudioLibrary`).
     static var meetingAudio: URL {
         root.appending(path: "Audio", directoryHint: .isDirectory)
     }
 
-    static var whisperModels: URL {
-        defaultRoot.appending(path: "WhisperModels", directoryHint: .isDirectory)
-    }
-
-    /// SpeakerKit's speaker-identification models; like Whisper's, kept in the real folder.
-    static var speakerModels: URL {
-        defaultRoot.appending(path: "SpeakerModels", directoryHint: .isDirectory)
+    /// Models earlier versions downloaded for Whisper and speaker identification. Nothing reads
+    /// them any more; `RetiredData` deletes them. (Images dropped on meetings, in `DroppedImages`,
+    /// are the user's and stay.)
+    static var retiredFolders: [URL] {
+        ["WhisperModels", "SpeakerModels"].map {
+            defaultRoot.appending(path: $0, directoryHint: .isDirectory)
+        }
     }
 
     fileprivate static let storeFileName = "default.store"
@@ -70,7 +63,6 @@ nonisolated enum LegacyContainerMigration {
         do {
             try FileManager.default.createDirectory(at: AppStoragePaths.root, withIntermediateDirectories: true)
             try migrateStore(from: legacySupport)
-            try migrateWhisperModels(from: legacySupport)
         } catch {
             logger.error("Could not copy sandbox data: \(error.localizedDescription, privacy: .public)")
         }
@@ -105,18 +97,6 @@ nonisolated enum LegacyContainerMigration {
         }
     }
 
-    private static func migrateWhisperModels(from legacySupport: URL) throws {
-        let fileManager = FileManager.default
-        let legacyModels = legacySupport.appending(path: "WhisperModels", directoryHint: .isDirectory)
-        guard !fileManager.fileExists(atPath: AppStoragePaths.whisperModels.path),
-              fileManager.fileExists(atPath: legacyModels.path) else { return }
-
-        let staging = AppStoragePaths.root.appending(path: ".migrating-\(UUID().uuidString)", directoryHint: .isDirectory)
-        defer { try? fileManager.removeItem(at: staging) }
-        try fileManager.copyItem(at: legacyModels, to: staging)
-        try fileManager.moveItem(at: staging, to: AppStoragePaths.whisperModels)
-    }
-
     private static func migrateDefaults(from legacyPreferences: URL) {
         let defaults = UserDefaults.standard
         guard !defaults.bool(forKey: migratedDefaultsKey),
@@ -126,20 +106,31 @@ nonisolated enum LegacyContainerMigration {
             defaults.set(value, forKey: key)
         }
 
-        // Installed Whisper models are remembered by absolute path.
-        let foldersKey = WhisperModelStore.installedFoldersKey
-        if let folders = defaults.dictionary(forKey: foldersKey) as? [String: String] {
-            // Matches on the container's tail because the home prefix can be spelled differently.
-            let legacyTail = "/Data/Library/Application Support/WhisperModels"
-            let newFolder = AppStoragePaths.whisperModels.path
-            defaults.set(
-                folders.mapValues { path in
-                    guard let range = path.range(of: legacyTail) else { return path }
-                    return newFolder + path[range.upperBound...]
-                },
-                forKey: foldersKey
-            )
-        }
         defaults.set(true, forKey: migratedDefaultsKey)
+    }
+}
+
+/// Removes what Claude, Codex, Whisper and speaker identification left behind once Meets went
+/// Apple-only: their downloaded models (often gigabytes) and settings.
+nonisolated enum RetiredData {
+    private static let doneKey = "didRemoveRetiredData"
+    private static let retiredDefaults = [
+        "aiProvider", "claudeModel", "claudeLiveModel", "codexModel", "codexLiveModel",
+        "aiFallbackEnabled", "aiWebSearchEnabled", "transcriptionEngine", "whisperModel",
+        "identifySpeakers", "whisperInstalledModelFolders",
+    ]
+
+    static func removeIfNeeded() {
+        #if DEBUG
+        // The Debug app shares the real app's folder and defaults.
+        if AppStoragePaths.debugRootOverride != nil { return }
+        #endif
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: doneKey) else { return }
+        for folder in AppStoragePaths.retiredFolders {
+            try? FileManager.default.removeItem(at: folder)
+        }
+        retiredDefaults.forEach(defaults.removeObject(forKey:))
+        defaults.set(true, forKey: doneKey)
     }
 }

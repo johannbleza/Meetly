@@ -75,8 +75,7 @@ final class MeetingQAController {
         }
 
         guard aiService.isAvailable else {
-            let message = aiService.availabilityMessage
-                ?? "Configure \(aiService.provider.label) in Settings before asking questions."
+            let message = aiService.availabilityMessage ?? "Apple Intelligence is unavailable on this Mac."
             errorMessage = message
             pendingMessages.append(
                 ChatMessage(kind: .assistantAnswer, sender: .assistant, text: message)
@@ -95,7 +94,6 @@ final class MeetingQAController {
             let answer = try await aiService.answerQuestion(
                 transcript: context,
                 question: trimmed,
-                context: session.existingContextItems,
                 conversationHistory: conversationHistory
             )
             pendingMessages.removeAll { $0.id == questionMessage.id }

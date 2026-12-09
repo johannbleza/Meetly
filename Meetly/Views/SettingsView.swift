@@ -44,27 +44,26 @@ struct SettingsWindowReader: NSViewRepresentable {
 }
 
 private enum SettingsPage: CaseIterable, Hashable {
-    case general, transcription, ai, meetings, overlay, shortcuts
+    case general, recording, ai, library, shortcuts
 
     var title: String {
         switch self {
         case .general: "General"
-        case .transcription: "Transcription"
+        case .recording: "Recording"
         case .ai: "AI"
-        case .meetings: "Meetings"
-        case .overlay: "Overlay"
+        case .library: "Library"
         case .shortcuts: "Shortcuts"
         }
     }
 }
 
+/// Settings, kept minimal: five short pages of one-line rows, a few with a short gray hint.
+/// Longer explanations live in tooltips.
 struct SettingsView: View {
     @Environment(\.openWindow) private var openSetupWindow
     @State private var page: SettingsPage = .general
-    @State private var transcriptionEngine = AppSettings.transcriptionEngine
-    @State private var whisperModel = AppSettings.whisperModel
     @State private var transcriptionLanguage = AppSettings.transcriptionLanguage
-    @State private var appleSpeechHasLanguage = true
+    @State private var languageChoices: [(code: String, name: String)] = []
     @State private var myName = AppSettings.myName
     @State private var summaryTemplate = AppSettings.summaryTemplate
     @State private var summaryInstructions = AppSettings.summaryInstructions
@@ -72,19 +71,10 @@ struct SettingsView: View {
     @State private var indexInSpotlight = AppSettings.indexInSpotlight
     @State private var notifyDetectedCalls = AppSettings.notifyDetectedCalls
     @State private var useCalendar = AppSettings.useCalendar
-    @State private var identifySpeakers = AppSettings.identifySpeakers
-    @State private var aiProvider = AppSettings.aiProvider
-    @State private var claudeModel = AppSettings.claudeModel
-    @State private var codexModel = AppSettings.codexModel
-    @State private var claudeLiveModel = AppSettings.claudeLiveModel
-    @State private var codexLiveModel = AppSettings.codexLiveModel
-    @State private var aiWebSearchEnabled = AppSettings.aiWebSearchEnabled
-    @State private var aiFallbackEnabled = AppSettings.aiFallbackEnabled
-    @State private var autoAnswerQuestions = AppSettings.autoAnswerQuestions
-    @State private var overlayOpacity = AppSettings.overlayOpacity
     @State private var hideFromScreenShare = AppSettings.hideFromScreenShare
     @State private var captureMeetingAudioByDefault = AppSettings.captureMeetingAudioByDefault
     @State private var saveMeetingAudio = AppSettings.saveMeetingAudio
+    @State private var echoCancellation = AppSettings.echoCancellation
     @State private var savedAudioBytes: Int64?
     @State private var isConfirmingDeleteAudio = false
     @State private var detectMeetings = AppSettings.detectMeetings
@@ -92,8 +82,6 @@ struct SettingsView: View {
     @State private var idleRecordingStopMinutes = AppSettings.idleRecordingStopMinutes
     @State private var openAtLogin = SMAppService.mainApp.status == .enabled
     @State private var openAtLoginError: String?
-    @State private var statusMessage: String?
-    @State private var isTesting = false
     @AppStorage(AppSettings.appThemeKey) private var appTheme: AppTheme.Mode = .system
 
     var body: some View {
@@ -101,23 +89,24 @@ struct SettingsView: View {
             navigation
             AppDivider()
             ScrollView {
-                VStack(alignment: .leading, spacing: 28) {
+                VStack(alignment: .leading, spacing: 22) {
                     Text(page.title)
-                        .font(.system(size: 22, weight: .semibold))
+                        .font(.system(size: 20, weight: .semibold))
                         .foregroundStyle(AppTheme.textPrimary)
                     pageContent
                 }
-                .padding(.horizontal, 40)
-                .padding(.top, 30)
-                .padding(.bottom, 40)
-                .frame(maxWidth: 680, alignment: .leading)
+                .padding(.horizontal, 36)
+                .padding(.top, 26)
+                .padding(.bottom, 36)
+                .frame(maxWidth: 600, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .background(AppTheme.bgSidebar)
         }
-        .onChange(of: transcriptionEngine) { _, newValue in AppSettings.transcriptionEngine = newValue }
-        .onChange(of: whisperModel) { _, newValue in AppSettings.whisperModel = newValue }
-        .onChange(of: transcriptionLanguage) { _, newValue in AppSettings.transcriptionLanguage = newValue }
+        .onChange(of: transcriptionLanguage) { _, newValue in
+            AppSettings.transcriptionLanguage = newValue
+            Task { await SetupChecks.shared.refresh() }
+        }
         .onChange(of: myName) { _, newValue in AppSettings.myName = newValue }
         .onChange(of: summaryTemplate) { _, newValue in AppSettings.summaryTemplate = newValue }
         .onChange(of: summaryInstructions) { _, newValue in AppSettings.summaryInstructions = newValue }
@@ -127,27 +116,6 @@ struct SettingsView: View {
             MeetingSpotlightIndex.shared.settingChanged()
         }
         .onChange(of: notifyDetectedCalls) { _, newValue in AppSettings.notifyDetectedCalls = newValue }
-        .onChange(of: identifySpeakers) { _, newValue in AppSettings.identifySpeakers = newValue }
-        .onChange(of: aiProvider) { _, newValue in
-            AppSettings.aiProvider = newValue
-            statusMessage = nil
-        }
-        .onChange(of: claudeModel) { _, newValue in
-            AppSettings.claudeModel = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        .onChange(of: codexModel) { _, newValue in
-            AppSettings.codexModel = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        .onChange(of: claudeLiveModel) { _, newValue in
-            AppSettings.claudeLiveModel = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        .onChange(of: codexLiveModel) { _, newValue in
-            AppSettings.codexLiveModel = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        .onChange(of: aiWebSearchEnabled) { _, newValue in AppSettings.aiWebSearchEnabled = newValue }
-        .onChange(of: aiFallbackEnabled) { _, newValue in AppSettings.aiFallbackEnabled = newValue }
-        .onChange(of: autoAnswerQuestions) { _, newValue in AppSettings.autoAnswerQuestions = newValue }
-        .onChange(of: overlayOpacity) { _, newValue in AppSettings.overlayOpacity = newValue }
         .onChange(of: hideFromScreenShare) { _, newValue in
             AppSettings.hideFromScreenShare = newValue
             ScreenShareExclusion.applyToAllWindows()
@@ -157,6 +125,7 @@ struct SettingsView: View {
         }
         .onChange(of: detectMeetings) { _, newValue in AppSettings.detectMeetings = newValue }
         .onChange(of: saveMeetingAudio) { _, newValue in AppSettings.saveMeetingAudio = newValue }
+        .onChange(of: echoCancellation) { _, newValue in AppSettings.echoCancellation = newValue }
         .onChange(of: autoStopWhenCallEnds) { _, newValue in AppSettings.autoStopWhenCallEnds = newValue }
         .onChange(of: idleRecordingStopMinutes) { _, newValue in AppSettings.idleRecordingStopMinutes = newValue }
     }
@@ -173,20 +142,15 @@ struct SettingsView: View {
 
             Spacer()
 
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Meets \(appVersion)")
-                    .font(.system(size: 12))
-                    .foregroundStyle(AppTheme.textSecondary)
-                SettingsTextButton(title: "Quit Meets") {
-                    NSApplication.shared.terminate(nil)
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.bottom, 4)
+            Text("Meets \(appVersion)")
+                .font(.system(size: 11.5))
+                .foregroundStyle(AppTheme.textSecondary)
+                .padding(.horizontal, 10)
+                .padding(.bottom, 4)
         }
         .padding(12)
         .padding(.top, 8)
-        .frame(width: 190, alignment: .leading)
+        .frame(width: 170, alignment: .leading)
         .frame(maxHeight: .infinity, alignment: .top)
         .background(AppTheme.bgPrimary)
     }
@@ -195,10 +159,9 @@ struct SettingsView: View {
     private var pageContent: some View {
         switch page {
         case .general: generalPage
-        case .transcription: transcriptionPage
+        case .recording: recordingPage
         case .ai: aiPage
-        case .meetings: meetingsPage
-        case .overlay: overlayPage
+        case .library: LibrarySettings()
         case .shortcuts: shortcutsPage
         }
     }
@@ -207,72 +170,49 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var generalPage: some View {
-        SettingsSection("Privacy") {
-            SettingsRow(
-                title: "Hide from screen share",
-                subtitle: hideFromScreenShare
-                    ? "Meets's windows don't show up when you share your screen in Zoom, Google Meet and other apps."
-                    : "Other people can see Meets's windows when you share your screen."
-            ) {
-                settingsSwitch("Hide from screen share", isOn: $hideFromScreenShare)
-            }
-        }
-
-        SettingsSection("You") {
-            SettingsRow(
-                title: "Your name",
-                subtitle: "Shown for your own lines in transcripts, summaries and exports instead of \"You\". A meeting can use another name: click a name in its transcript."
-            ) {
+        SettingsGroup {
+            SettingsRow("Your name", help: "Shown for your own lines in transcripts, summaries and exports instead of \"You\".") {
                 TextField("You", text: $myName)
                     .textFieldStyle(.roundedBorder)
-                    .frame(width: 180)
+                    .frame(width: 170)
             }
-        }
-
-        SettingsSection("Notifications", footer: "Posted by Meets on this Mac. macOS asks for permission the first time.") {
-            SettingsRow(title: "Summary ready", subtitle: "When a meeting's summary is written while you're in another app. Click it to open the meeting.") {
-                settingsSwitch("Summary ready", isOn: $notifySummaryReady)
-            }
-            SettingsRow(title: "Call detected", subtitle: "When a call starts while the overlay is hidden, with a Record button.") {
-                settingsSwitch("Call detected", isOn: $notifyDetectedCalls)
-            }
-        }
-
-        SettingsSection("Spotlight and Shortcuts", footer: "Spotlight's index stays on this Mac. In Shortcuts, Meets can start and stop a recording and answer a question about your last meeting.") {
-            SettingsRow(title: "Show meetings in Spotlight", subtitle: "Titles, summaries, tags and transcripts, searchable from Spotlight. Click a result to open the meeting.") {
-                settingsSwitch("Show meetings in Spotlight", isOn: $indexInSpotlight)
-            }
-        }
-
-        SettingsSection("Setup") {
-            SettingsRow(title: "Set up Meets", subtitle: "Check the microphone, the AI tools' sign-in and the transcription model, as on first launch.") {
-                Button("Open Setup…") {
-                    openSetupWindow(id: SetupView.windowID)
-                    NSApplication.shared.activate(ignoringOtherApps: true)
-                }
-            }
-        }
-
-        SettingsSection("Startup and appearance") {
-            SettingsRow(
-                title: "Open at login",
-                subtitle: openAtLoginError ?? "Meets starts in the menu bar when you log in, so it can notice calls. Open the window from the menu bar or the Dock.",
-                subtitleColor: openAtLoginError == nil ? AppTheme.textSecondary : AppTheme.danger
-            ) {
-                settingsSwitch("Open Meets at login", isOn: Binding(get: { openAtLogin }, set: { setOpenAtLogin($0) }))
-            }
-
-            SettingsRow(
-                title: "Theme",
-                subtitle: "How the main window looks. The overlay and notch always stay dark."
-            ) {
-                settingsMenu("Theme", selection: $appTheme) {
+            SettingsRow("Appearance", help: "How the main window looks. The overlay always stays dark.") {
+                settingsMenu("Appearance", selection: $appTheme) {
                     ForEach(AppTheme.Mode.allCases) { mode in
                         Text(mode.label).tag(mode)
                     }
                 }
             }
+            SettingsRow(
+                "Open at login",
+                hint: openAtLoginError,
+                hintColor: AppTheme.danger,
+                help: "Meets starts in the menu bar when you log in, so it can notice calls."
+            ) {
+                settingsSwitch("Open at login", isOn: Binding(get: { openAtLogin }, set: { setOpenAtLogin($0) }))
+            }
+            SettingsRow("Hide from screen share", help: "Meets's windows don't show up when you share your screen in Zoom, Google Meet and other apps.") {
+                settingsSwitch("Hide from screen share", isOn: $hideFromScreenShare)
+            }
+            SettingsRow("Show meetings in Spotlight", help: "Titles, summaries, tags and transcripts, indexed on this Mac.") {
+                settingsSwitch("Show meetings in Spotlight", isOn: $indexInSpotlight)
+            }
         }
+
+        SettingsGroup("Notify me") {
+            SettingsRow("When a summary is ready", help: "While you're in another app. Click it to open the meeting.") {
+                settingsSwitch("When a summary is ready", isOn: $notifySummaryReady)
+            }
+            SettingsRow("When a call is detected", help: "While the overlay is hidden, with a Record button.") {
+                settingsSwitch("When a call is detected", isOn: $notifyDetectedCalls)
+            }
+        }
+
+        SettingsLink("Run setup again…") {
+            openSetupWindow(id: SetupView.windowID)
+            NSApplication.shared.activate(ignoringOtherApps: true)
+        }
+        .help("Check the microphone, permissions, Apple Intelligence and the speech model, as on first launch")
     }
 
     private var appVersion: String {
@@ -293,269 +233,132 @@ struct SettingsView: View {
         openAtLogin = SMAppService.mainApp.status == .enabled
     }
 
-    // MARK: Transcription
+    // MARK: Recording
 
     @ViewBuilder
-    private var transcriptionPage: some View {
-        SettingsSection("Speech to text", footer: "Changes apply to your next meeting.") {
-            SettingsRow(title: "Engine", subtitle: transcriptionEngine.settingsDescription) {
-                settingsMenu("Engine", selection: $transcriptionEngine) {
-                    ForEach(TranscriptionEngine.allCases) { engine in
-                        Text(engine.label).tag(engine)
-                    }
-                }
-            }
-
-            SettingsRow(title: "Language", subtitle: languageSubtitle) {
-                settingsMenu("Language", selection: $transcriptionLanguage) {
-                    Text(TranscriptionLanguage.displayName(for: TranscriptionLanguage.system)).tag(TranscriptionLanguage.system)
-                    Text(TranscriptionLanguage.displayName(for: TranscriptionLanguage.detect)).tag(TranscriptionLanguage.detect)
-                    Divider()
-                    ForEach(TranscriptionLanguage.choices, id: \.code) { choice in
-                        Text(choice.name).tag(choice.code)
-                    }
-                }
-            }
-            .task(id: "\(transcriptionEngine)-\(transcriptionLanguage)") {
-                if transcriptionEngine == .appleSpeech {
-                    appleSpeechHasLanguage = await TranscriptionLanguage.appleSpeechSupports(transcriptionLanguage)
-                } else {
-                    appleSpeechHasLanguage = true
-                }
-            }
-
-            if transcriptionEngine == .whisper {
-                SettingsRow(title: "Whisper model", subtitle: "Larger models are more accurate but slower.") {
-                    settingsMenu("Model", selection: $whisperModel) {
-                        ForEach(WhisperModel.allCases) { model in
-                            Text(model.label).tag(model)
+    private var recordingPage: some View {
+        let checks = SetupChecks.shared
+        SettingsGroup {
+            SettingsRow("Language", hint: speechModelHint(checks), hintColor: speechModelHintColor(checks), help: "The language people speak in your meetings. A meeting can use another one from its menu.") {
+                HStack(spacing: 10) {
+                    speechModelStatus(checks)
+                    settingsMenu("Language", selection: $transcriptionLanguage) {
+                        Text(TranscriptionLanguage.displayName(for: TranscriptionLanguage.system)).tag(TranscriptionLanguage.system)
+                        Divider()
+                        ForEach(languageChoices, id: \.code) { choice in
+                            Text(choice.name).tag(choice.code)
+                        }
+                        // A language saved by an earlier version that isn't in the list keeps its row.
+                        if transcriptionLanguage != TranscriptionLanguage.system,
+                           !languageChoices.contains(where: { $0.code == transcriptionLanguage }) {
+                            Text(TranscriptionLanguage.displayName(for: transcriptionLanguage)).tag(transcriptionLanguage)
                         }
                     }
                 }
-
-                whisperModelStatus
             }
-        }
+            .task { languageChoices = await TranscriptionLanguage.choices() }
 
-        if transcriptionEngine == .whisper, let error = WhisperModelStore.shared.lastError {
-            SettingsFootnote(text: error, color: AppTheme.danger)
-        }
-
-        speakersSection
-    }
-
-    @ViewBuilder
-    private var speakersSection: some View {
-        let store = SpeakerModelStore.shared
-        SettingsSection(
-            "Speakers",
-            footer: "Your lines come from your microphone. The people on the call share the meeting audio, so they're told apart after the meeting from its saved audio, on this Mac. Click a name in a transcript to rename that speaker."
-        ) {
-            if store.isInstalling {
-                SettingsRow(title: "Downloading speaker models", subtitle: "\(Int(store.downloadFraction * 100))% of about 11 MB.") {
-                    HStack(spacing: 12) {
-                        ProgressView(value: store.downloadFraction).frame(width: 120)
-                        Button("Cancel") { store.cancelInstall() }
-                    }
-                }
-            } else if store.isInstalled {
-                SettingsRow(
-                    title: "Tell speakers apart",
-                    subtitle: identifySpeakers
-                        ? "After each meeting, lines from the meeting audio are labeled Speaker 1, Speaker 2, … Needs saved meeting audio."
-                        : "Off. You can still run it from a meeting's menu ▸ Identify Speakers."
-                ) {
-                    settingsSwitch("Tell speakers apart", isOn: $identifySpeakers)
-                }
-                SettingsRow(title: "Speaker models downloaded", subtitle: "About 11 MB. Everything runs on this Mac.") {
-                    Button("Remove") { store.remove() }
-                }
-            } else {
-                SettingsRow(
-                    title: "Tell speakers apart",
-                    subtitle: "Downloads about 11 MB of speaker models once, from the same place as the Whisper models. After that, nothing leaves this Mac."
-                ) {
-                    Button("Download") { store.install() }
-                }
-            }
-        }
-        if let error = store.lastError {
-            SettingsFootnote(text: error, color: AppTheme.danger)
-        }
-    }
-
-    @ViewBuilder
-    private var whisperModelStatus: some View {
-        let store = WhisperModelStore.shared
-
-        if store.installingModel == whisperModel, let phase = store.installPhase {
-            switch phase {
-            case .downloading(let fraction):
-                SettingsRow(title: "Downloading model", subtitle: "\(Int(fraction * 100))% downloaded.") {
-                    HStack(spacing: 12) {
-                        ProgressView(value: fraction)
-                            .frame(width: 120)
-                        Button("Cancel") { store.cancelInstall() }
-                    }
-                }
-            case .optimizing:
-                SettingsRow(title: "Optimizing for this Mac", subtitle: "This can take a few minutes.") {
-                    ProgressView().controlSize(.small)
-                }
-            }
-        } else if store.isInstalled(whisperModel) {
             SettingsRow(
-                title: "Model downloaded",
-                subtitle: "Ready for your next meeting.",
-                status: .init(text: "Ready", color: AppTheme.success)
+                "Record meeting audio",
+                hint: "Other people's voices, through the share picker",
+                help: "At the start of a meeting, macOS asks you to pick what to share, so other people are labeled apart from you. Your microphone is always transcribed."
             ) {
-                Button("Remove") { store.remove(whisperModel) }
+                settingsSwitch("Record meeting audio", isOn: $captureMeetingAudioByDefault)
             }
-        } else {
             SettingsRow(
-                title: "Model not downloaded",
-                subtitle: "Until it's downloaded, meetings use Apple Speech.",
-                status: .init(text: "Not installed", color: AppTheme.warning)
+                "Echo cancellation",
+                help: "Removes the call's sound from your microphone when it plays through your speakers, so it isn't recorded twice. Not needed with headphones. Applies from the next recording."
             ) {
-                Button("Download") { store.install(whisperModel) }
-                    .disabled(store.installingModel != nil)
+                settingsSwitch("Echo cancellation", isOn: $echoCancellation)
+            }
+            SettingsRow("Keep audio for playback", hint: savedAudioHint, help: "Keeps each meeting's audio on this Mac so you can play it from the transcript. Deleted with its meeting.") {
+                settingsSwitch("Keep audio for playback", isOn: $saveMeetingAudio)
+            } accessory: {
+                if (savedAudioBytes ?? 0) > 0 {
+                    SettingsLink("Delete all…") { isConfirmingDeleteAudio = true }
+                }
+            }
+            SettingsRow(
+                "Use my calendar",
+                hint: calendarDenied ? "Meets isn't allowed to read your calendar." : "Names meetings after the event",
+                hintColor: calendarDenied ? AppTheme.danger : AppTheme.textSecondary,
+                help: "Names a meeting after the event it's recorded during, lists who was invited, and offers to record when an event is about to start. Read only, on this Mac."
+            ) {
+                settingsSwitch("Use my calendar", isOn: Binding(get: { useCalendar }, set: { setUseCalendar($0) }))
+            } accessory: {
+                if calendarDenied {
+                    SettingsLink("Open Privacy Settings") {
+                        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars")!)
+                    }
+                }
+            }
+        }
+        .task { await checks.refresh() }
+        .task { await measureSavedAudio() }
+        .alert("Delete all saved audio?", isPresented: $isConfirmingDeleteAudio) {
+            Button("Delete All Audio", role: .destructive) {
+                Task {
+                    await Task.detached { MeetingAudioLibrary.deleteAll() }.value
+                    await measureSavedAudio()
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Transcripts and summaries are kept; only the recordings are removed. This cannot be undone.")
+        }
+
+        SettingsGroup("Automatic") {
+            SettingsRow("Detect calls in any app or browser", help: "Notices calls by which app is using your microphone. For browsers it checks open tabs for a meeting link, which macOS asks you to allow once per browser.") {
+                settingsSwitch("Detect calls in any app or browser", isOn: $detectMeetings)
+            }
+            SettingsRow("Stop when the call ends", help: "Shows a countdown you can cancel before it stops.") {
+                settingsSwitch("Stop when the call ends", isOn: $autoStopWhenCallEnds)
+            }
+            SettingsRow("Stop after silence", help: "A silent recording shows a one-minute countdown, then stops and is summarized. Not while paused or during a detected call.") {
+                settingsMenu("Stop after silence", selection: $idleRecordingStopMinutes) {
+                    Text("15 minutes").tag(15)
+                    Text("30 minutes").tag(30)
+                    Text("1 hour").tag(60)
+                    Text("Never").tag(0)
+                }
             }
         }
     }
 
-    // MARK: AI
-
+    /// "● Ready" next to the language once its speech model is installed, a spinner while it
+    /// downloads, and Download when it isn't.
     @ViewBuilder
-    private var aiPage: some View {
-        SettingsSection("Provider", footer: "Used for live answers, summaries and action items.") {
-            SettingsRow(title: "Provider", subtitle: aiProvider.settingsDescription) {
-                settingsMenu("Provider", selection: $aiProvider) {
-                    ForEach(AIProvider.allCases) { provider in
-                        Text(provider.label).tag(provider)
-                    }
-                }
-            }
-
-            if let agent = aiProvider.cliAgent {
-                SettingsRow(
-                    title: "\(agent.label) command-line tool",
-                    subtitle: agent.isInstalled ? "Found the `\(agent.command)` command-line tool." : agent.setupMessage,
-                    status: agent.isInstalled
-                        ? .init(text: "Installed", color: AppTheme.success)
-                        : .init(text: "Not found", color: AppTheme.warning)
-                ) {
-                    EmptyView()
-                }
-            } else {
-                SettingsRow(
-                    title: "Apple Intelligence",
-                    subtitle: FoundationModelsClient.isAvailable
-                        ? "AI answers and post-meeting summaries run on-device."
-                        : (FoundationModelsClient.availabilityMessage ?? "Apple Intelligence is unavailable."),
-                    status: FoundationModelsClient.isAvailable
-                        ? .init(text: "Ready", color: AppTheme.success)
-                        : .init(text: "Unavailable", color: AppTheme.warning)
-                ) {
-                    EmptyView()
-                }
-            }
-
-            testConnectionRow(isEnabled: aiProvider.cliAgent?.isInstalled ?? FoundationModelsClient.isAvailable)
-        }
-
-        if let agent = aiProvider.cliAgent {
-            SettingsSection("Options") {
-                SettingsRow(
-                    title: "Model",
-                    subtitle: agent == .claude
-                        ? "For summaries and questions after a meeting. A model name or alias such as sonnet, opus, or haiku."
-                        : "For summaries and questions after a meeting. Leave empty to use the default model for your Codex plan."
-                ) {
-                    Group {
-                        switch agent {
-                        case .claude:
-                            TextField("Model", text: $claudeModel)
-                        case .codex:
-                            TextField("Model", text: $codexModel, prompt: Text("Codex default"))
-                        }
-                    }
-                    .textFieldStyle(.roundedBorder)
-                    .labelsHidden()
-                    .frame(width: 160)
-                }
-
-                SettingsRow(
-                    title: "Model during calls",
-                    subtitle: "For questions in the overlay while recording, where a quick answer matters most. Leave empty to use the model above."
-                ) {
-                    Group {
-                        switch agent {
-                        case .claude:
-                            TextField("Model during calls", text: $claudeLiveModel, prompt: Text("Same as above"))
-                        case .codex:
-                            TextField("Model during calls", text: $codexLiveModel, prompt: Text("Same as above"))
-                        }
-                    }
-                    .textFieldStyle(.roundedBorder)
-                    .labelsHidden()
-                    .frame(width: 160)
-                }
-
-                SettingsRow(
-                    title: "Allow web search for questions",
-                    subtitle: "Lets \(agent.label) search the web when a question needs current facts or knowledge outside the meeting transcript. Summaries stay transcript-only."
-                ) {
-                    settingsSwitch("Allow web search for questions", isOn: $aiWebSearchEnabled)
-                }
-
-                SettingsRow(
-                    title: "Use another AI when \(agent.label) can't answer",
-                    subtitle: "If \(agent.label) isn't installed, is signed out or has reached its usage limit, Meets asks \(agent == .claude ? "Codex" : "Claude"), then Apple Intelligence. The meeting is then sent to \(agent == .claude ? "OpenAI" : "Anthropic") instead."
-                ) {
-                    settingsSwitch("Use another AI when \(agent.label) can't answer", isOn: $aiFallbackEnabled)
-                }
-            }
-        }
-
-        SettingsSection("During calls", footer: "When someone asks you something, the overlay and the notch offer to answer it. The Auto chip there turns this on or off for one call.") {
-            SettingsRow(
-                title: "Answer questions automatically",
-                subtitle: "Writes an answer you can read out as soon as the other side asks you a question, without a click. Each question uses \(aiProvider.label)."
-            ) {
-                settingsSwitch("Answer questions automatically", isOn: $autoAnswerQuestions)
-            }
-        }
-
-        summariesSection
-    }
-
-    private func testConnectionRow(isEnabled: Bool) -> some View {
-        SettingsRow(
-            title: "Test connection",
-            subtitle: statusMessage ?? "Checks that Meets can reach the selected AI."
-        ) {
-            HStack(spacing: 8) {
-                if isTesting {
-                    ProgressView().controlSize(.small)
-                }
-                Button("Test") {
-                    Task { await testConnection() }
-                }
-                .disabled(isTesting || !isEnabled)
-            }
+    private func speechModelStatus(_ checks: SetupChecks) -> some View {
+        switch checks.speechModel {
+        case .checking, .downloading:
+            ProgressView().controlSize(.small)
+        case .ready:
+            SettingsStatusDot(text: "Ready", color: AppTheme.success)
+                .help("The speech model for \(checks.speechLanguage ?? "this language") is downloaded")
+        case .notDownloaded:
+            Button("Download") { checks.downloadSpeechModel() }
+                .help("Downloads the speech model from Apple once. Otherwise it downloads when your next meeting starts.")
+        case .failed:
+            SettingsStatusDot(text: "Unavailable", color: AppTheme.danger)
         }
     }
 
-    private func testConnection() async {
-        isTesting = true
-        defer { isTesting = false }
-
-        do {
-            try await AIService().testConnection()
-            statusMessage = "Connection successful."
-        } catch {
-            statusMessage = error.localizedDescription
+    private func speechModelHint(_ checks: SetupChecks) -> String? {
+        switch checks.speechModel {
+        case .downloading: "Downloading the speech model…"
+        case .failed(let message): message
+        default: nil
         }
+    }
+
+    private func speechModelHintColor(_ checks: SetupChecks) -> Color {
+        if case .failed = checks.speechModel { return AppTheme.danger }
+        return AppTheme.textSecondary
+    }
+
+    private var savedAudioHint: String? {
+        guard let bytes = savedAudioBytes, bytes > 0 else { return nil }
+        return "\(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)) on this Mac"
     }
 
     private func measureSavedAudio() async {
@@ -564,12 +367,6 @@ struct SettingsView: View {
 
     private var calendarDenied: Bool {
         useCalendar && !CalendarService.shared.hasAccess && CalendarService.shared.status != .notDetermined
-    }
-
-    private var calendarSubtitle: String {
-        calendarDenied
-            ? "Meets isn't allowed to read your calendar."
-            : "Names a meeting after the event it's recorded during, lists who was invited, and offers to record when an event is about to start."
     }
 
     private func setUseCalendar(_ enabled: Bool) {
@@ -585,22 +382,22 @@ struct SettingsView: View {
         }
     }
 
-    private var languageSubtitle: String {
-        if transcriptionLanguage == TranscriptionLanguage.detect {
-            return transcriptionEngine == .whisper
-                ? "Whisper works out the language as people speak. Short phrases can be misheard as another language; pick one if you know it."
-                : "Apple Speech can't detect the language, so it uses this Mac's language. Choose Whisper to detect it."
-        }
-        if !appleSpeechHasLanguage {
-            return "Apple Speech can't transcribe \(TranscriptionLanguage.displayName(for: transcriptionLanguage)) and will use another language instead. Choose Whisper for this language."
-        }
-        return "The language people speak in your meetings. A meeting can use another one: choose it from the meeting's menu."
-    }
+    // MARK: AI
 
-    private var summariesSection: some View {
-        SettingsSection("Summaries", footer: "A meeting can use another template: choose it from the meeting's menu ▸ Summary Template.") {
-            SettingsRow(title: "Template", subtitle: summaryTemplate.guidance) {
-                settingsMenu("Template", selection: $summaryTemplate) {
+    @ViewBuilder
+    private var aiPage: some View {
+        SettingsGroup {
+            SettingsRow(
+                "Apple Intelligence",
+                hint: FoundationModelsClient.isAvailable ? nil : FoundationModelsClient.availabilityMessage,
+                help: "Writes live answers, summaries and action items on this Mac. Nothing is sent anywhere."
+            ) {
+                FoundationModelsClient.isAvailable
+                    ? SettingsStatusDot(text: "Ready", color: AppTheme.success)
+                    : SettingsStatusDot(text: "Unavailable", color: AppTheme.warning)
+            }
+            SettingsRow("Summary template", help: summaryTemplate.guidance + " A meeting can use another template from its menu.") {
+                settingsMenu("Summary template", selection: $summaryTemplate) {
                     ForEach(SummaryTemplate.allCases) { template in
                         Text(template.label).tag(template)
                     }
@@ -608,131 +405,27 @@ struct SettingsView: View {
             }
             VStack(alignment: .leading, spacing: 8) {
                 Text("Your instructions")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(AppTheme.textPrimary)
-                Text("Added to every summary, for example \"Write in British English\" or \"Name who owns each decision\".")
-                    .font(.system(size: 12))
-                    .foregroundStyle(AppTheme.textSecondary)
-                TextEditor(text: $summaryInstructions)
                     .font(.system(size: 13))
-                    .scrollContentBackground(.hidden)
-                    .padding(6)
-                    .frame(height: 70)
-                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(AppTheme.bgInput))
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-        }
-    }
-
-    // MARK: Meetings
-
-    @ViewBuilder
-    private var meetingsPage: some View {
-        SettingsSection("Meeting audio", footer: "Microphone transcription is always on.") {
-            SettingsRow(
-                title: "Capture meeting audio by default",
-                subtitle: "Meets asks you to pick a display at meeting start so other participants are labeled separately from you. This uses the macOS share picker, not the Screen Recording permission dialog."
-            ) {
-                settingsSwitch("Capture meeting audio by default", isOn: $captureMeetingAudioByDefault)
-            }
-
-            SettingsRow(
-                title: "Screen & System Audio permission",
-                subtitle: ScreenCapturePermission.troubleshootingMessage
-            ) {
-                Button("Open Settings") {
-                    ScreenCapturePermission.openSystemSettings()
-                }
-            }
-        }
-
-        SettingsSection("Calendar", footer: "Read on this Mac through Calendar's accounts. Meets never changes your calendar or sends it anywhere.") {
-            SettingsRow(title: "Use my calendar", subtitle: calendarSubtitle, subtitleColor: calendarDenied ? AppTheme.danger : AppTheme.textSecondary) {
-                settingsSwitch("Use my calendar", isOn: Binding(get: { useCalendar }, set: { setUseCalendar($0) }))
-            }
-            if calendarDenied {
-                SettingsRow(title: "Calendar access", subtitle: "Turn on Meets in Privacy & Security ▸ Calendars.") {
-                    Button("Open Settings") {
-                        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars")!)
+                    .foregroundStyle(AppTheme.textPrimary)
+                    .help("Added to every summary")
+                ZStack(alignment: .topLeading) {
+                    if summaryInstructions.isEmpty {
+                        Text("For example: Write in British English")
+                            .font(.system(size: 13))
+                            .foregroundStyle(AppTheme.textSecondary)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 8)
+                            .allowsHitTesting(false)
                     }
+                    TextEditor(text: $summaryInstructions)
+                        .font(.system(size: 13))
+                        .scrollContentBackground(.hidden)
+                        .padding(6)
                 }
+                .frame(height: 64)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(AppTheme.bgInput))
             }
-        }
-
-        SettingsSection("Recordings", footer: "Audio is saved on this Mac only and deleted with its meeting.") {
-            SettingsRow(
-                title: "Save meeting audio",
-                subtitle: "Keeps each meeting's audio so you can play it back from the transcript. Applies from your next recording."
-            ) {
-                settingsSwitch("Save meeting audio", isOn: $saveMeetingAudio)
-            }
-
-            SettingsRow(
-                title: "Saved audio",
-                subtitle: savedAudioBytes.map { $0 == 0 ? "No audio saved." : "\(ByteCountFormatter.string(fromByteCount: $0, countStyle: .file)) on this Mac." } ?? "Measuring…"
-            ) {
-                Button("Delete All Audio…") { isConfirmingDeleteAudio = true }
-                    .disabled((savedAudioBytes ?? 0) == 0)
-            }
-        }
-        .task { await measureSavedAudio() }
-        .alert("Delete all saved audio?", isPresented: $isConfirmingDeleteAudio) {
-            Button("Delete All Audio", role: .destructive) {
-                Task {
-                    await Task.detached { MeetingAudioLibrary.deleteAll() }.value
-                    await measureSavedAudio()
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Transcripts and summaries are kept; only the recordings are removed. This cannot be undone.")
-        }
-
-        LibrarySettings()
-
-        SettingsSection(
-            "Call detection",
-            footer: "Meets notices calls by which app is using your microphone, with no calendar access."
-        ) {
-            SettingsRow(
-                title: "Detect calls in any app or browser",
-                subtitle: "While a browser is using the mic, Meets checks its open tabs for a meeting link, which macOS asks you to allow once per browser. Tab addresses are never saved. Detection only works while Meets is open."
-            ) {
-                settingsSwitch("Detect calls in any app or browser", isOn: $detectMeetings)
-            }
-
-            SettingsRow(
-                title: "Stop recording when the call ends",
-                subtitle: "Shows a countdown you can cancel before it stops."
-            ) {
-                settingsSwitch("Stop recording when the call ends", isOn: $autoStopWhenCallEnds)
-            }
-
-            SettingsRow(
-                title: "Stop recording after no speech",
-                subtitle: "A silent recording shows a one-minute countdown before it stops and is summarized. This doesn't apply while a recording is paused or during a detected call."
-            ) {
-                settingsMenu("Stop recording after no speech for", selection: $idleRecordingStopMinutes) {
-                    Text("15 minutes").tag(15)
-                    Text("30 minutes").tag(30)
-                    Text("1 hour").tag(60)
-                    Text("Never").tag(0)
-                }
-            }
-        }
-    }
-
-    // MARK: Overlay
-
-    @ViewBuilder
-    private var overlayPage: some View {
-        SettingsSection("Floating overlay", footer: "The floating window and notch you see during a call.") {
-            SettingsRow(title: "Opacity", subtitle: "How see-through the floating overlay is.") {
-                Slider(value: $overlayOpacity, in: 0.6...1.0)
-                    .labelsHidden()
-                    .frame(width: 160)
-            }
+            .padding(.vertical, 10)
         }
     }
 
@@ -740,34 +433,14 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var shortcutsPage: some View {
-        SettingsSection("Global", footer: "These work in any app. Click a shortcut to record a new one; press Delete to clear it, Esc to keep the old one.") {
+        SettingsGroup("Work in any app") {
             ForEach(HotKeyAction.allCases) { action in
                 HotKeyRecorderRow(action: action)
             }
         }
-        shortcutSection("During a call", [
-            ("Paste an image into a question", ["⌘", "V"]),
-        ])
-        shortcutSection("Main window", [
-            ("Search meetings", ["⌘", "K"]),
-            ("Back", ["⌘", "["]),
-            ("Forward", ["⌘", "]"]),
-            ("Open Settings", ["⌘", ","]),
-        ])
-        shortcutSection("Meeting page", [
-            ("Find in meeting", ["⌘", "F"]),
-            ("Show Summary", ["⌘", "1"]),
-            ("Show Transcript", ["⌘", "2"]),
-            ("Show Ask AI", ["⌘", "3"]),
-        ])
-    }
-
-    private func shortcutSection(_ title: String, _ items: [(String, [String])]) -> some View {
-        SettingsSection(title) {
-            ForEach(items, id: \.0) { label, keys in
-                ShortcutRow(title: label, keys: keys)
-            }
-        }
+        Text("Click a shortcut to record a new one. Delete clears it, Esc keeps the old one.")
+            .font(.system(size: 12))
+            .foregroundStyle(AppTheme.textSecondary)
     }
 
     // MARK: Controls
@@ -821,10 +494,117 @@ private struct SettingsNavItem: View {
     }
 }
 
-/// Plain secondary text that turns primary on hover, for the sidebar's Quit.
-private struct SettingsTextButton: View {
+/// Rows under an optional small gray heading, with hairlines between them and no card.
+private struct SettingsGroup<Content: View>: View {
+    let title: String?
+    @ViewBuilder var content: Content
+
+    init(_ title: String? = nil, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let title {
+                Text(title.uppercased())
+                    .font(.system(size: 11, weight: .semibold))
+                    .tracking(0.4)
+                    .foregroundStyle(AppTheme.textSecondary)
+                    .padding(.bottom, 2)
+            }
+            VStack(spacing: 0) {
+                Group(subviews: content) { rows in
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                        if index > 0 {
+                            Rectangle()
+                                .fill(AppTheme.border)
+                                .frame(height: 1)
+                        }
+                        row
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One line: a title (with a short gray hint under it when there's one), the control on the
+/// trailing edge, and an optional link after the hint. Longer explanations go in `help`.
+private struct SettingsRow<Control: View, Accessory: View>: View {
+    let title: String
+    var hint: String?
+    var hintColor: Color = AppTheme.textSecondary
+    var help: String?
+    @ViewBuilder var control: Control
+    @ViewBuilder var accessory: Accessory
+
+    init(
+        _ title: String,
+        hint: String? = nil,
+        hintColor: Color = AppTheme.textSecondary,
+        help: String? = nil,
+        @ViewBuilder control: () -> Control,
+        @ViewBuilder accessory: () -> Accessory = { EmptyView() }
+    ) {
+        self.title = title
+        self.hint = hint
+        self.hintColor = hintColor
+        self.help = help
+        self.control = control()
+        self.accessory = accessory()
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 16) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 13))
+                    .foregroundStyle(AppTheme.textPrimary)
+                HStack(spacing: 6) {
+                    if let hint {
+                        Text(hint)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(hintColor)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    accessory
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .help(help ?? "")
+
+            control
+        }
+        .padding(.vertical, 7)
+        .frame(minHeight: 40)
+    }
+}
+
+/// "● Ready": a colored dot and word for a status.
+private struct SettingsStatusDot: View {
+    let text: String
+    let color: Color
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Circle().fill(color).frame(width: 6, height: 6)
+            Text(text)
+        }
+        .font(.system(size: 12))
+        .foregroundStyle(color)
+    }
+}
+
+/// Gray text that turns primary on hover, for small actions (Run setup again…, Delete all…).
+private struct SettingsLink: View {
     let title: String
     let action: () -> Void
+
+    init(_ title: String, action: @escaping () -> Void) {
+        self.title = title
+        self.action = action
+    }
 
     @State private var isHovered = false
 
@@ -838,111 +618,6 @@ private struct SettingsTextButton: View {
         .buttonStyle(.plain)
         .clickableCursor()
         .onHover { isHovered = $0 }
-    }
-}
-
-/// A titled group of rows in one bordered card, with hairlines between rows.
-private struct SettingsSection<Content: View>: View {
-    let title: String
-    var footer: String?
-    @ViewBuilder var content: Content
-
-    init(_ title: String, footer: String? = nil, @ViewBuilder content: () -> Content) {
-        self.title = title
-        self.footer = footer
-        self.content = content()
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(AppTheme.textPrimary)
-                .padding(.leading, 2)
-
-            VStack(spacing: 0) {
-                Group(subviews: content) { rows in
-                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                        if index > 0 {
-                            Rectangle()
-                                .fill(AppTheme.border)
-                                .frame(height: 1)
-                                .padding(.horizontal, 16)
-                        }
-                        row
-                    }
-                }
-            }
-            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(AppTheme.bgPrimary))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(AppTheme.border, lineWidth: 1))
-
-            if let footer {
-                Text(footer)
-                    .font(.system(size: 12))
-                    .foregroundStyle(AppTheme.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, 2)
-            }
-        }
-    }
-}
-
-/// A short colored word next to a row's title, such as "Ready" or "Not found".
-private struct SettingsStatus {
-    let text: String
-    let color: Color
-}
-
-/// A title and subtitle, with a control on the trailing edge.
-private struct SettingsRow<Control: View>: View {
-    let title: String
-    let subtitle: String?
-    var subtitleColor: Color = AppTheme.textSecondary
-    var status: SettingsStatus?
-    @ViewBuilder var control: Control
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 24) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 8) {
-                    Text(title)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(AppTheme.textPrimary)
-                    if let status {
-                        Text(status.text)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(status.color)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1)
-                            .background(Capsule().fill(status.color.opacity(0.12)))
-                    }
-                }
-                if let subtitle {
-                    Text(subtitle)
-                        .font(.system(size: 12))
-                        .foregroundStyle(subtitleColor)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            control
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-    }
-}
-
-private struct SettingsFootnote: View {
-    let text: String
-    var color: Color = AppTheme.textSecondary
-
-    var body: some View {
-        Text(text)
-            .font(.system(size: 12))
-            .foregroundStyle(color)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.leading, 2)
     }
 }
 
@@ -1006,8 +681,7 @@ private struct HotKeyRecorderRow: View {
             .accessibilityLabel("\(action.title) shortcut")
             .accessibilityValue(combo?.displayString ?? "None")
         }
-        .padding(.horizontal, 16)
-        .frame(minHeight: 42)
+        .frame(minHeight: 40)
         .onDisappear { stopRecording() }
     }
 
@@ -1043,35 +717,6 @@ private struct HotKeyRecorderRow: View {
     }
 }
 
-private struct ShortcutRow: View {
-    let title: String
-    let keys: [String]
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Text(title)
-                .font(.system(size: 13))
-                .foregroundStyle(AppTheme.textPrimary)
-            Spacer(minLength: 12)
-            HStack(spacing: 4) {
-                ForEach(keys, id: \.self) { key in
-                    Text(key)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(AppTheme.textSecondary)
-                        .frame(minWidth: 22, minHeight: 22)
-                        .padding(.horizontal, 2)
-                        .background(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .stroke(AppTheme.border, lineWidth: 1)
-                        )
-                }
-            }
-        }
-        .padding(.horizontal, 16)
-        .frame(height: 42)
-    }
-}
-
 #Preview {
     SettingsView()
         .frame(width: 900, height: 640)
@@ -1092,31 +737,32 @@ private struct LibrarySettings: View {
     @State private var retentionStatus: String?
 
     var body: some View {
-        SettingsSection("Library", footer: "Backups and exports are written only to the folder you choose. Pinned meetings, and the one being recorded, are never deleted for age.") {
+        SettingsGroup {
             SettingsRow(
-                title: "Back up all meetings",
-                subtitle: failure ?? status ?? "A copy of the meetings database, a Markdown file per meeting and a README on restoring, in a new folder."
+                "Back up all meetings",
+                hint: failure ?? status,
+                hintColor: failure == nil ? AppTheme.textSecondary : AppTheme.danger,
+                help: "A copy of the meetings database, a Markdown file per meeting and a README on restoring, in a new folder you choose."
             ) {
                 HStack(spacing: 8) {
                     if isWorking { ProgressView().controlSize(.small) }
-                    if let lastFolder, !isWorking {
-                        Button("Show") { NSWorkspace.shared.activateFileViewerSelecting([lastFolder]) }
-                    }
                     Button("Back Up…") { choose(.backup(includeAudio: includeAudio)) }
                         .disabled(isWorking)
                 }
+            } accessory: {
+                if let lastFolder, !isWorking {
+                    SettingsLink("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([lastFolder]) }
+                }
             }
-            SettingsRow(title: "Include saved audio in backups", subtitle: "Recordings can take a lot of space.") {
-                Toggle("Include saved audio in backups", isOn: $includeAudio)
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .labelsHidden()
-            }
-            SettingsRow(title: "Export all as Markdown", subtitle: "One file per meeting, readable in any app. Archived meetings go in a subfolder.") {
+            SettingsRow("Export as Markdown", help: "One file per meeting, readable in any app. Archived meetings go in a subfolder.") {
                 Button("Export…") { choose(.markdown) }
                     .disabled(isWorking)
             }
-            SettingsRow(title: "Delete old meetings", subtitle: retentionStatus ?? "Deletes meetings, with their audio, once they're older than this. Checked at launch and every few hours.") {
+            SettingsRow(
+                "Delete meetings older than",
+                hint: retentionStatus ?? "Pinned meetings are kept",
+                help: "Deletes meetings, with their audio, once they're older than this. Checked at launch and every few hours. The meeting being recorded is never deleted."
+            ) {
                 Picker("Delete meetings older than", selection: Binding(get: { retentionDays }, set: changeRetention)) {
                     Text("Never").tag(0)
                     Text("30 days").tag(30)
@@ -1178,8 +824,26 @@ private struct LibrarySettings: View {
         panel.canCreateDirectories = true
         panel.prompt = "Choose"
         panel.message = "Choose where to put the new folder."
+        // Backing up offers to include the saved audio, in the panel itself.
+        var audioBox: NSButton?
+        if case .backup = kind {
+            let box = NSButton(checkboxWithTitle: "Include saved audio (can take a lot of space)", target: nil, action: nil)
+            box.state = includeAudio ? .on : .off
+            let container = NSView(frame: NSRect(x: 0, y: 0, width: 360, height: 36))
+            box.frame.origin = NSPoint(x: 12, y: 9)
+            box.sizeToFit()
+            container.addSubview(box)
+            panel.accessoryView = container
+            panel.isAccessoryViewDisclosed = true
+            audioBox = box
+        }
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        Task { await write(kind, to: url) }
+        var chosen = kind
+        if let audioBox {
+            includeAudio = audioBox.state == .on
+            chosen = .backup(includeAudio: includeAudio)
+        }
+        Task { await write(chosen, to: url) }
     }
 
     @discardableResult

@@ -9,11 +9,13 @@ import Foundation
 nonisolated enum AudioProcessMonitor {
     static func bundleIDsUsingMicrophone() -> Set<String> {
         let ownPID = getpid()
+        let ownBundleID = Bundle.main.bundleIdentifier
         var bundleIDs = Set<String>()
 
         for process in processObjects() {
+            // Another copy of Meets recording (a test build, say) isn't a call either.
             guard isRunningInput(process), pid(of: process) != ownPID,
-                  let bundleID = bundleID(of: process) else {
+                  let bundleID = bundleID(of: process), bundleID != ownBundleID else {
                 continue
             }
             bundleIDs.insert(bundleID)

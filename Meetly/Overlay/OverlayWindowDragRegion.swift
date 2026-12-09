@@ -3,10 +3,14 @@ import SwiftUI
 
 /// Transparent region that moves the floating overlay window on drag.
 ///
-/// Moves the window itself rather than calling `performDrag`, which keeps windows out of the
-/// menu bar: the overlay has to be carried up into the notch to dock. It also measures the
-/// release velocity so a flick throws the panel.
+/// Moves the window itself rather than calling `performDrag`, so the drag can offer to tile
+/// it against a screen edge (`OverlayTileSnap`). It also measures the release velocity so a
+/// flick throws the panel.
 final class OverlayWindowDragRegionView: NSView {
+    /// A double-click, like a window's title bar (the meeting toolbar puts the panel back to its
+    /// default size).
+    var onDoubleClick: (() -> Void)?
+
     override var mouseDownCanMoveWindow: Bool { false }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -46,6 +50,10 @@ final class OverlayWindowDragRegionView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         guard let window else { return }
+        if event.clickCount == 2, let onDoubleClick {
+            MainActor.assumeIsolated { onDoubleClick() }
+            return
+        }
         NSCursor.closedHand.set()
         defer {
             let inside = bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
@@ -94,9 +102,15 @@ final class OverlayWindowDragRegionView: NSView {
 }
 
 struct OverlayWindowDragRegion: NSViewRepresentable {
+    var onDoubleClick: (() -> Void)?
+
     func makeNSView(context: Context) -> OverlayWindowDragRegionView {
-        OverlayWindowDragRegionView()
+        let view = OverlayWindowDragRegionView()
+        view.onDoubleClick = onDoubleClick
+        return view
     }
 
-    func updateNSView(_ nsView: OverlayWindowDragRegionView, context: Context) {}
+    func updateNSView(_ nsView: OverlayWindowDragRegionView, context: Context) {
+        nsView.onDoubleClick = onDoubleClick
+    }
 }

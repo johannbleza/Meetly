@@ -53,9 +53,13 @@ struct DetectedMeeting: Equatable {
         return isConfirmedMeeting ? "\(name) detected" : "\(name) is using your microphone"
     }
 
-    var promptSubtitle: String {
-        guard let startsAt else { return "Record and transcribe this call?" }
-        return startsAt > .now ? "Coming up on your calendar." : "On your calendar now."
+    /// The overlay prompt's one line: the call's name, then a dimmer detail ("Zoom call",
+    /// "Slack is using the mic", "Design review · 10:30").
+    var promptLine: (name: String, detail: String?) {
+        if let startsAt {
+            return (name, startsAt > .now ? "· \(startsAt.formatted(date: .omitted, time: .shortened))" : "· now")
+        }
+        return isConfirmedMeeting ? ("\(name) call", nil) : (name, "is using the mic")
     }
 }
 

@@ -34,10 +34,12 @@ extension MeetingItemActions {
                 Task { await sessionManager.continueMeeting(session) }
             } : nil,
             onTogglePin: isArchived ? nil : {
-                PinStaging.shared.toggle(session, context: context)
+                // Animated, so the row moves up into Pinned (or back down into its day).
+                withAnimation(AppMotion.resolved(AppMotion.content)) {
+                    SessionActions.togglePin(session, context: context)
+                }
             },
-            // Animated, so the row rolls out of its line (the rows below glide up), an emptied
-            // day heading rolls away with it, and the featured meeting rolls to the next one.
+            // Animated, so the rows below glide up.
             onArchive: isArchived || isInUse ? nil : {
                 withAnimation(AppMotion.resolved(AppMotion.content)) {
                     SessionActions.archive(session, context: context)
@@ -56,8 +58,8 @@ extension MeetingItemActions {
     }
 }
 
-/// One meeting in the list layout: title, duration and Ask AI chips, and the start time,
-/// which hover swaps for quick actions.
+/// One meeting in the list layout, kept quiet: the title, its tags and "3m · 3 Qs" in gray, and
+/// the start time, which hover swaps for quick actions.
 struct SessionListRowView: View {
     let session: MeetingSession
     let actions: MeetingItemActions
@@ -66,7 +68,7 @@ struct SessionListRowView: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            if PinStaging.shared.shows(session) {
+            if session.isPinned {
                 Image(systemName: "pin.fill")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(AppTheme.textSecondary)
@@ -80,9 +82,25 @@ struct SessionListRowView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
 
-            MeetingChips(session: session)
+            ForEach(session.tagList.prefix(3), id: \.self) { tag in
+                Text("#" + tag)
+                    .font(.system(size: 13))
+                    .foregroundStyle(AppTheme.textSecondary)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
 
             Spacer(minLength: 12)
+
+            if let details = MeetingTimeText.details(session) {
+                Text(details.text)
+                    .font(.system(size: 13))
+                    .monospacedDigit()
+                    .foregroundStyle(AppTheme.textSecondary)
+                    .fixedSize()
+                    .accessibilityLabel(details.spoken)
+                    .padding(.trailing, 6)
+            }
 
             ZStack(alignment: .trailing) {
                 Text(MeetingTimeText.short(session.startedAt))
@@ -124,10 +142,12 @@ struct MeetingCardView: View {
                 Text(session.displayTitle)
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(AppTheme.textPrimary)
-                    .lineLimit(2)
+                    // Always two lines' room (and three for the summary), so every card is the
+                    // same size.
+                    .lineLimit(2, reservesSpace: true)
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                if PinStaging.shared.shows(session) {
+                if session.isPinned {
                     Image(systemName: "pin.fill")
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(AppTheme.textSecondary)
@@ -147,7 +167,7 @@ struct MeetingCardView: View {
             Text(session.summary?.summaryText ?? "No summary yet.")
                 .font(.system(size: 13))
                 .foregroundStyle(AppTheme.textSecondary)
-                .lineLimit(3)
+                .lineLimit(3, reservesSpace: true)
                 .lineSpacing(2)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
 
@@ -162,7 +182,7 @@ struct MeetingCardView: View {
             }
         }
         .padding(14)
-        .frame(maxWidth: .infinity, minHeight: 150, alignment: .topLeading)
+        .frame(maxWidth: .infinity, minHeight: 150, maxHeight: .infinity, alignment: .topLeading)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(isHovered ? AppTheme.bgHover : AppTheme.bgSidebar)
@@ -188,6 +208,33 @@ enum MeetingTimeText {
             .lowercased()
             .replacingOccurrences(of: "\u{202F}", with: "")
             .replacingOccurrences(of: " ", with: "")
+    }
+
+    /// "45s", "3m" or "1h 34m".
+    static func duration(_ duration: TimeInterval) -> String {
+        let seconds = Int(duration.rounded())
+        let minutes = seconds / 60
+        if minutes == 0 { return "\(seconds)s" }
+        return minutes >= 60 ? "\(minutes / 60)h \(minutes % 60)m" : "\(minutes)m"
+    }
+
+    /// A list row's gray details: its length and, when Ask AI was used, how many questions
+    /// ("3m · 3 Qs"), with a spoken version for VoiceOver.
+    static func details(_ session: MeetingSession) -> (text: String, spoken: String)? {
+        var parts: [String] = []
+        var spoken: [String] = []
+        if let length = session.duration {
+            parts.append(duration(length))
+            spoken.append(duration(length))
+        }
+        // Questions are saved as question/answer pairs.
+        let questions = (session.qaMessages?.count ?? 0) / 2
+        if questions > 0 {
+            parts.append(questions == 1 ? "1 Q" : "\(questions) Qs")
+            spoken.append(questions == 1 ? "1 question" : "\(questions) questions")
+        }
+        guard !parts.isEmpty else { return nil }
+        return (parts.joined(separator: " · "), spoken.joined(separator: ", "))
     }
 }
 
@@ -248,8 +295,8 @@ private struct MeetingQuickActions: View {
             }
             if let onTogglePin = actions.onTogglePin {
                 button(
-                    icon: PinStaging.shared.shows(session) ? "pin.slash" : "pin",
-                    help: PinStaging.shared.shows(session) ? "Unpin" : "Pin",
+                    icon: session.isPinned ? "pin.slash" : "pin",
+                    help: session.isPinned ? "Unpin" : "Pin",
                     action: onTogglePin
                 )
             }
@@ -291,7 +338,7 @@ extension View {
             Button("Rename…") { MeetingRenamer.shared.begin(session) }
             TagsMenu(session: session)
             if let onTogglePin = actions.onTogglePin {
-                Button(PinStaging.shared.shows(session) ? "Unpin" : "Pin", action: onTogglePin)
+                Button(session.isPinned ? "Unpin" : "Pin", action: onTogglePin)
             }
             Menu("Export") { ExportMenuItems(session: session) }
             if let onUnarchive = actions.onUnarchive {
@@ -335,7 +382,7 @@ struct SearchResultRowView: View {
 
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 8) {
-                if PinStaging.shared.shows(session) {
+                if session.isPinned {
                     Image(systemName: "pin.fill")
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(AppTheme.textSecondary)
@@ -474,91 +521,6 @@ enum SearchSnippet {
         let wordStart = text[start..<range.lowerBound].firstIndex(where: \.isWhitespace)
             .map { text.index(after: $0) } ?? start
         return "…" + flattened(text[wordStart...])
-    }
-}
-
-/// Pinning plays in beats, one thing at a time: a day heading the meeting leaves empty rolls
-/// away (and Pinned rolls in if it's the first pin), then the pin appears by the title, then the
-/// row moves up into Pinned. Unpinning plays it the other way round: the pin goes, then the
-/// headings change (its day's heading opens, Pinned rolls away after the last pin), then the row
-/// moves down. A beat that would change nothing is skipped.
-///
-/// While a toggle plays, the marker, the Pin / Unpin button and the menu follow `shows`, the
-/// list's headings follow `headingShows`, and the rows' order follows the saved `isPinned`.
-@MainActor @Observable
-final class PinStaging {
-    static let shared = PinStaging()
-
-    /// The marker state shown ahead of the saved one, per meeting.
-    private var markers: [UUID: Bool] = [:]
-    /// The pin state the list's headings are laid out for, ahead of the saved one.
-    private var headings: [UUID: Bool] = [:]
-
-    private static let headingBeat: TimeInterval = 0.3
-    private static let markerBeat: TimeInterval = 0.26
-    private static let marker = Animation.spring(duration: 0.3, bounce: 0.15)
-
-    func shows(_ session: MeetingSession) -> Bool {
-        markers[session.id] ?? session.isPinned
-    }
-
-    func headingShows(_ session: MeetingSession) -> Bool {
-        headings[session.id] ?? session.isPinned
-    }
-
-    func toggle(_ session: MeetingSession, context: ModelContext) {
-        let id = session.id
-        guard markers[id] == nil, headings[id] == nil else { return }
-        guard let move = AppMotion.resolved(AppMotion.content) else {
-            SessionActions.togglePin(session, context: context)
-            return
-        }
-        let pinning = !session.isPinned
-        let headingBeat = changesHeadings(session, context: context)
-
-        var steps: [(TimeInterval, () -> Void)] = []
-        let headingStep: (TimeInterval, () -> Void) = (Self.headingBeat, { [weak self] in
-            withAnimation(move) { self?.headings[id] = pinning }
-        })
-        let markerStep: (TimeInterval, () -> Void) = (Self.markerBeat, { [weak self] in
-            withAnimation(Self.marker) { self?.markers[id] = pinning }
-        })
-        if pinning {
-            if headingBeat { steps.append(headingStep) }
-            steps.append(markerStep)
-        } else {
-            steps.append(markerStep)
-            if headingBeat { steps.append(headingStep) }
-        }
-        steps.append((0, { [weak self] in
-            withAnimation(move) {
-                SessionActions.togglePin(session, context: context)
-                self?.markers[id] = nil
-                self?.headings[id] = nil
-            }
-        }))
-        run(steps[...])
-    }
-
-    private func run(_ steps: ArraySlice<(TimeInterval, () -> Void)>) {
-        guard let (wait, step) = steps.first else { return }
-        step()
-        let rest = steps.dropFirst()
-        guard !rest.isEmpty else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.run(rest) }
-    }
-
-    /// Whether toggling `session` opens or closes a heading: Pinned when it's the first or last
-    /// pin, or its day when it's that day's only meeting outside Pinned.
-    private func changesHeadings(_ session: MeetingSession, context: ModelContext) -> Bool {
-        guard let all = try? context.fetch(FetchDescriptor<MeetingSession>()) else { return true }
-        let others = all.filter { !$0.isArchivedValue && $0.id != session.id }
-        let calendar = Calendar.current
-        let otherPinned = others.contains { headingShows($0) }
-        let dayHasOthers = others.contains {
-            !headingShows($0) && calendar.isDate($0.startedAt, inSameDayAs: session.startedAt)
-        }
-        return !otherPinned || !dayHasOthers
     }
 }
 

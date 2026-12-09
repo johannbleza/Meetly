@@ -12,14 +12,6 @@ struct ActionItemOutput: Codable, Equatable {
     /// "YYYY-MM-DD".
     let due: String?
 
-    /// The format the command-line tools are asked for. Apple Intelligence is asked for plain
-    /// strings: its on-device model guessed owners and dates that weren't said.
-    static let promptSpec = """
-    actionItems (array of objects with "task"; "owner", the person who took it on, only if the \
-    transcript says who; "due", a YYYY-MM-DD date, only if a deadline is said, worked out from the \
-    meeting date)
-    """
-
     init(task: String, owner: String? = nil, due: String? = nil) {
         self.task = task
         self.owner = owner

@@ -50,6 +50,11 @@ final class AudioCaptureService {
     /// Presents the macOS content picker to capture meeting audio from the selected display.
     func enableSystemAudioViaPicker() async -> String? {
         wireCaptureCallbacks()
+        #if DEBUG
+        // End-to-end tests feed meeting audio from files: real capture would put whatever is
+        // playing on the Mac (another call, a video) into the test transcript.
+        if E2EDriver.isActive { return nil }
+        #endif
         return await startSystemAudio(forcePicker: true)
     }
 
@@ -60,6 +65,9 @@ final class AudioCaptureService {
     /// even when the user already enabled Meetly in System Settings.
     func startSystemAudioIfPossible() async -> String? {
         wireCaptureCallbacks()
+        #if DEBUG
+        if E2EDriver.isActive { return nil }
+        #endif
         return await startSystemAudio(forcePicker: true)
     }
 
@@ -86,24 +94,6 @@ final class AudioCaptureService {
             isSystemAudioRunning = false
             return ScreenCapturePermission.friendlyMessage(for: error)
         }
-    }
-
-    var canCaptureScreenshot: Bool {
-        systemAudioCapture.canCaptureScreenshot
-    }
-
-    var capturedDisplayID: CGDirectDisplayID? {
-        systemAudioCapture.capturedDisplayID
-    }
-
-    /// Reopens the share picker so the running stream can move to another display.
-    func changeCapturedDisplayViaPicker() async throws {
-        try await systemAudioCapture.changeDisplayViaPicker()
-    }
-
-    /// Captures the display chosen in the share picker. Needs meeting audio to be running.
-    func captureScreenshot() async throws -> CGImage {
-        try await systemAudioCapture.captureScreenshot()
     }
 
     func pause() async {

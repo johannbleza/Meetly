@@ -57,8 +57,7 @@ final class MeetingSummaryController {
         defer { isGenerating = false }
 
         guard aiService.isAvailable else {
-            errorMessage = aiService.availabilityMessage
-                ?? "Configure \(aiService.provider.label) in Settings to generate a summary."
+            errorMessage = aiService.availabilityMessage ?? "Apple Intelligence is unavailable on this Mac."
             return
         }
 

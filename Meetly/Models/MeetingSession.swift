@@ -14,7 +14,8 @@ final class MeetingSession {
     var transcriptionLanguage: String?
     /// The language the transcript was translated into on this Mac, if it was.
     var translationLanguage: String?
-    /// When the remote speakers were last told apart (`SpeakerIdentifier`).
+    /// When the remote speakers were last told apart, from a removed feature: no longer written,
+    /// but kept so the store doesn't have to migrate.
     var speakersIdentifiedAt: Date?
     /// The names given to this meeting's speakers, JSON `[speaker key: name]` (`speakerNames`).
     /// A string rather than a dictionary so existing stores migrate.
@@ -31,8 +32,8 @@ final class MeetingSession {
     /// When the meeting was added to the library: recorded or imported (an import's `startedAt`
     /// is the file's date). Nil for meetings from before it was kept.
     var addedAt: Date?
-    /// Moments the user bookmarked, JSON `[MeetingBookmark]` (`bookmarks`). A string so existing
-    /// stores migrate.
+    /// Bookmarks, from a removed feature: no longer read or written, but kept so the store
+    /// doesn't have to migrate (SwiftData migrations here are destructive).
     var bookmarksJSON: String?
     var isArchived: Bool?
     var archivedAt: Date?
@@ -40,8 +41,8 @@ final class MeetingSession {
     var pinnedAt: Date?
     /// Time between recording stretches of a continued meeting, left out of `duration`.
     var continuationGapDuration: TimeInterval?
-    /// Files and folders on this Mac the AI may read (never change) when answering questions about
-    /// this meeting, like a repo being discussed. Optional so existing stores migrate.
+    /// Files and folders attached for the AI, from a removed feature: no longer read or written,
+    /// but kept so the store doesn't have to migrate.
     var contextPaths: [String]?
     @Relationship(deleteRule: .cascade, inverse: \TranscriptSegment.session)
     var segments: [TranscriptSegment]
@@ -130,33 +131,6 @@ final class MeetingSession {
 
     var isPinned: Bool {
         pinnedAt != nil
-    }
-
-    var contextItems: [URL] {
-        (contextPaths ?? []).map { URL(filePath: $0) }
-    }
-
-    /// The attached items that still exist; a moved or deleted one is skipped rather than failing the question.
-    var existingContextItems: [URL] {
-        contextItems.filter { FileManager.default.fileExists(atPath: $0.path) }
-    }
-
-    func addContext(_ urls: [URL]) {
-        var paths = contextPaths ?? []
-        for url in urls {
-            let path = url.standardizedFileURL.path
-            if !paths.contains(path) {
-                paths.append(path)
-            }
-        }
-        contextPaths = paths
-        try? modelContext?.save()
-    }
-
-    func removeContext(_ url: URL) {
-        let path = url.standardizedFileURL.path
-        contextPaths = (contextPaths ?? []).filter { $0 != path }
-        try? modelContext?.save()
     }
 
     var sortedQAMessages: [QAMessage] {

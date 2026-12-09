@@ -1,58 +1,27 @@
-import AppKit
 import SwiftUI
 
 struct OverlayInputBar: View {
     @Binding var text: String
-    @Binding var pendingImages: [ChatImageAttachment]
     let isDisabled: Bool
     /// Blocks sending (an answer is on its way) but keeps the field editable and focused,
     /// so a follow-up can be typed meanwhile.
     var isSendBlocked = false
-    /// Files and folders the AI may read; the paperclip beside the send button shows when `onAddContext` is set.
-    var contextItems: [URL] = []
-    var onAddContext: (() -> Void)?
-    var onRemoveContext: ((URL) -> Void)?
     /// Shows a close button and handles Escape when set.
     var onCancel: (() -> Void)? = nil
     var focusOnAppear = false
-    let onSend: (String, [ChatImageAttachment]) -> Void
+    let onSend: (String) -> Void
 
-    private var shownContextItems: [URL] {
-        onAddContext == nil ? [] : contextItems
-    }
-
+    /// The same capsule as the folded `AssistBar` it opens from (height, fill, icon, type and
+    /// padding), so opening the field doesn't change the bar's size.
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            // Its own row above the field, as in the notch.
-            if !AttachmentTray.isEmpty(contextItems: shownContextItems, images: pendingImages) {
-                AttachmentTray(
-                    contextItems: shownContextItems,
-                    images: $pendingImages,
-                    style: .floating,
-                    onRemoveContext: { onRemoveContext?($0) }
-                )
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-            inputRow
-        }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 12)
-        .padding(.top, 8)
-        .animation(AttachmentMotion.pop, value: pendingImages.map(\.id))
-        .animation(AttachmentMotion.pop, value: contextItems)
-    }
-
-    private var inputRow: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            VStack(alignment: .leading, spacing: 0) {
-                PasteAwareOverlayTextField(
+        HStack(spacing: 2) {
+            HStack(spacing: 7) {
+                Image(systemName: "text.bubble")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.secondary)
+                OverlayTextField(
                     text: $text,
                     isDisabled: isDisabled,
-                    onImagePaste: { attachments in
-                        withAnimation(AttachmentMotion.pop) {
-                            pendingImages.append(contentsOf: attachments)
-                        }
-                    },
                     onSubmit: sendIfPossible,
                     onFocus: {
                         OverlayPanelController.shared.activateForInput()
@@ -60,78 +29,65 @@ struct OverlayInputBar: View {
                     onCancel: onCancel,
                     focusOnAppear: focusOnAppear
                 )
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
             }
-            .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(.white.opacity(0.08), lineWidth: 0.5)
-            }
-
-            if let onAddContext {
-                AddContextButton(
-                    items: contextItems,
-                    style: .floating,
-                    showsItems: false,
-                    onAdd: onAddContext,
-                    onRemove: { onRemoveContext?($0) }
-                )
-                .disabled(isDisabled)
-                .padding(.bottom, 4)
-            }
+            .padding(.leading, 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             Button(action: sendIfPossible) {
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.title3)
-                    .symbolRenderingMode(.hierarchical)
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(canSend ? Color.black : Color.primary.opacity(0.4))
+                    .frame(width: 26, height: 26)
+                    .background(canSend ? Color.white : Color.primary.opacity(0.1), in: Circle())
+                    .contentShape(Circle())
             }
-            .buttonStyle(.borderless)
-            .controlSize(.small)
-            .disabled(isDisabled || isSendBlocked || !canSend)
-            .padding(.bottom, 4)
+            .buttonStyle(OverlayPressStyle())
+            .disabled(!canSend)
+            .help("Ask (Return)")
+            .accessibilityLabel("Ask")
+            .clickableCursor()
 
             if let onCancel {
                 Button(action: onCancel) {
                     Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color.primary.opacity(0.7))
+                        .frame(width: 28, height: 26)
+                        .contentShape(Capsule())
                 }
-                .buttonStyle(.borderless)
-                .controlSize(.small)
+                .buttonStyle(OverlayPressStyle())
                 .help("Cancel")
-                .padding(.bottom, 7)
+                .accessibilityLabel("Cancel")
+                .clickableCursor()
             }
         }
+        .padding(.trailing, 3)
+        .frame(height: AssistBar.height)
+        .background(Color.primary.opacity(0.07), in: Capsule())
+        .padding(.horizontal, 10)
+        .padding(.top, 10)
+        .padding(.bottom, 12)
     }
 
     private var canSend: Bool {
-        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingImages.isEmpty
+        !isDisabled && !isSendBlocked && !question.isEmpty
+    }
+
+    private var question: String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func sendIfPossible() {
-        guard !isDisabled, !isSendBlocked, canSend else { return }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let question = trimmed.isEmpty ? defaultImageQuestion : trimmed
-        let images = pendingImages
+        guard !isDisabled, !isSendBlocked, !question.isEmpty else { return }
+        let question = question
         text = ""
-        pendingImages = []
-        onSend(question, images)
-    }
-
-    private var defaultImageQuestion: String {
-        pendingImages.count > 1
-            ? "What can you tell me about these images?"
-            : "What can you tell me about this image?"
+        onSend(question)
     }
 }
 
 #Preview {
-    OverlayInputBar(
-        text: .constant(""),
-        pendingImages: .constant([]),
-        isDisabled: false,
-        onSend: { _, _ in }
-    )
-    .frame(width: 400)
-    .padding()
-    .overlayGlassPanel()
+    OverlayInputBar(text: .constant(""), isDisabled: false, onSend: { _ in })
+        .frame(width: 400)
+        .padding()
+        .overlayGlassPanel()
 }

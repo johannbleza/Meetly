@@ -22,8 +22,11 @@ enum AppleSpeechError: LocalizedError {
     }
 }
 
-/// Feeds PCM off the main actor; result callbacks are delivered on the MainActor.
-final class AppleSpeechChannel: TranscriptionChannel, @unchecked Sendable {
+/// One source's speech-to-text stream: mic and meeting audio each get their own.
+///
+/// `feed` is called on capture threads and must never hop to the MainActor.
+/// Result callbacks are delivered on the MainActor.
+nonisolated final class AppleSpeechChannel: @unchecked Sendable {
     private static let liveReportingOptions: Set<SpeechTranscriber.ReportingOption> = [
         .volatileResults,
         .fastResults,
@@ -38,6 +41,7 @@ final class AppleSpeechChannel: TranscriptionChannel, @unchecked Sendable {
     private var analyzerFormat: AVAudioFormat?
 
     var onPartialResult: ((String) -> Void)?
+    /// The final text, and when its speech started (wall clock), if known.
     var onFinalResult: ((String, Date?) -> Void)?
 
     init(locale: Locale) {
@@ -166,6 +170,7 @@ final class AppleSpeechChannel: TranscriptionChannel, @unchecked Sendable {
         continuation.yield(AnalyzerInput(buffer: prepared))
     }
 
+    /// Finishes any buffered audio; final results are delivered before this returns.
     func stop() async {
         stateLock.lock()
         inputContinuation?.finish()

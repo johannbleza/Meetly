@@ -2,40 +2,44 @@ import AppKit
 import AVFoundation
 import EventKit
 import Foundation
-import OSLog
+import Speech
 import SwiftData
 
-/// What the first-run setup checks: the microphone, the command-line tools (installed and signed
-/// in), Apple Intelligence and the transcription model. Only reads state; asking for access
-/// happens on a click, and never in E2E runs (the Debug app shares the real app's permissions).
+/// What the first-run setup checks: the microphone, speech recognition, the speech model for the
+/// transcription language, and Apple Intelligence. Only reads state; asking for access and
+/// downloading happen on a click, and never in E2E runs (the Debug app shares the real app's
+/// permissions).
 @MainActor
 @Observable
 final class SetupChecks {
-    enum ToolStatus: Equatable {
+    enum SpeechModelStatus: Equatable {
         case checking
-        case notInstalled
-        case signedOut
+        case notDownloaded
+        case downloading
         case ready
+        case failed(String)
     }
 
     static let shared = SetupChecks()
 
     private(set) var microphone: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .audio)
+    private(set) var speech: SFSpeechRecognizerAuthorizationStatus = SFSpeechRecognizer.authorizationStatus()
     private(set) var calendar: EKAuthorizationStatus = EKEventStore.authorizationStatus(for: .event)
-    private(set) var tools: [CLIAgent: ToolStatus] = Dictionary(uniqueKeysWithValues: CLIAgent.allCases.map { ($0, .checking) })
+    private(set) var speechModel: SpeechModelStatus = .checking
+    /// The language the speech model is for, by name.
+    private(set) var speechLanguage: String?
     private(set) var appleIntelligenceMessage: String? = FoundationModelsClient.availabilityMessage
     private(set) var isChecking = false
 
     @ObservationIgnored private var activeObserver: NSObjectProtocol?
-    @ObservationIgnored private let logger = Logger(subsystem: "johann.Meetly", category: "Setup")
 
     private init() {}
 
-    /// Checks again whenever Meets comes back to the front, e.g. after signing in in Terminal.
+    /// Checks again whenever Meets comes back to the front, e.g. after turning on Apple Intelligence.
     func startObserving() {
         guard activeObserver == nil else { return }
         activeObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { Task { await SetupChecks.shared.refresh() } }
+            _ = MainActor.assumeIsolated { Task { await SetupChecks.shared.refresh() } }
         }
     }
 
@@ -44,55 +48,24 @@ final class SetupChecks {
         isChecking = true
         defer { isChecking = false }
         microphone = AVCaptureDevice.authorizationStatus(for: .audio)
+        speech = SFSpeechRecognizer.authorizationStatus()
         calendar = EKEventStore.authorizationStatus(for: .event)
         appleIntelligenceMessage = FoundationModelsClient.availabilityMessage
-        // Tools installed with nvm and friends are only on the login shell's PATH.
-        await CLIEnvironment.loadShellPathIfNeeded()
-        await withTaskGroup(of: (CLIAgent, ToolStatus).self) { group in
-            for agent in CLIAgent.allCases {
-                group.addTask { (agent, await Self.status(of: agent)) }
-            }
-            for await (agent, status) in group { tools[agent] = status }
+        guard speechModel != .downloading else { return }
+        do {
+            let locale = try await speechLocale()
+            speechLanguage = TranscriptionLanguage.name(of: locale.identifier(.bcp47))
+            let status = await AssetInventory.status(forModules: [AppleSpeechChannel.makeLiveTranscriber(locale: locale)])
+            speechModel = status == .installed ? .ready : .notDownloaded
+        } catch {
+            speechModel = .failed(error.localizedDescription)
         }
     }
 
-    var readyTools: [CLIAgent] { CLIAgent.allCases.filter { tools[$0] == .ready } }
-    var hasAI: Bool { !readyTools.isEmpty || appleIntelligenceMessage == nil }
+    var hasAI: Bool { appleIntelligenceMessage == nil }
 
-    /// `claude auth status` (JSON with `loggedIn`) and `codex login status` (exit code): both only
-    /// read the sign-in, without network or a prompt.
-    nonisolated private static func status(of agent: CLIAgent) async -> ToolStatus {
-        #if DEBUG
-        // -MeetlySetupFakeTools "claude=notInstalled,codex=signedOut": shows those rows in tests.
-        if let fake = UserDefaults.standard.string(forKey: "MeetlySetupFakeTools") {
-            for pair in fake.split(separator: ",") where pair.hasPrefix(agent.rawValue + "=") {
-                switch pair.split(separator: "=").last {
-                case "notInstalled": return .notInstalled
-                case "signedOut": return .signedOut
-                default: return .ready
-                }
-            }
-        }
-        #endif
-        guard let executable = CLIEnvironment.locate(agent.command) else { return .notInstalled }
-        let arguments = switch agent {
-        case .claude: ["auth", "status", "--json"]
-        case .codex: ["login", "status"]
-        }
-        guard let result = try? await CLIProcessRunner.run(
-            executable: executable,
-            arguments: arguments,
-            environment: CLIEnvironment.processEnvironment(),
-            workingDirectory: FileManager.default.temporaryDirectory,
-            timeout: 15
-        ) else { return .signedOut }
-        switch agent {
-        case .claude:
-            let json = (try? JSONSerialization.jsonObject(with: result.stdout)) as? [String: Any]
-            return json?["loggedIn"] as? Bool == true ? .ready : .signedOut
-        case .codex:
-            return result.exitCode == 0 ? .ready : .signedOut
-        }
+    private func speechLocale() async throws -> Locale {
+        try await AppleSpeechChannel.resolveLocale(preferred: TranscriptionLanguage.locale(for: AppSettings.transcriptionLanguage))
     }
 
     // MARK: Asking for access
@@ -107,6 +80,36 @@ final class SetupChecks {
             }
         } else {
             Self.openPrivacySettings("Privacy_Microphone")
+        }
+    }
+
+    func requestSpeech() {
+        #if DEBUG
+        if E2EDriver.isActive { E2EDriver.shared.log("setup: speech request skipped (E2E)"); return }
+        #endif
+        if speech == .notDetermined {
+            Task {
+                _ = await AppleSpeechChannel.requestAuthorization()
+                speech = SFSpeechRecognizer.authorizationStatus()
+            }
+        } else {
+            Self.openPrivacySettings("Privacy_SpeechRecognition")
+        }
+    }
+
+    /// Downloads Apple's speech model for the transcription language, once.
+    func downloadSpeechModel() {
+        #if DEBUG
+        if E2EDriver.isActive { E2EDriver.shared.log("setup: speech model download skipped (E2E)"); return }
+        #endif
+        speechModel = .downloading
+        Task {
+            do {
+                try await AppleSpeechChannel.prepareAssets(for: try await speechLocale())
+                speechModel = .ready
+            } catch {
+                speechModel = .failed(error.localizedDescription)
+            }
         }
     }
 
@@ -128,30 +131,6 @@ final class SetupChecks {
     private static func openPrivacySettings(_ anchor: String) {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)") {
             NSWorkspace.shared.open(url)
-        }
-    }
-}
-
-extension CLIAgent {
-    /// How to install it, for the setup's copy button.
-    var installCommand: String {
-        switch self {
-        case .claude: "curl -fsSL https://claude.ai/install.sh | bash"
-        case .codex: "npm install -g @openai/codex"
-        }
-    }
-
-    var signInCommand: String {
-        switch self {
-        case .claude: "claude auth login"
-        case .codex: "codex login"
-        }
-    }
-
-    var productName: String {
-        switch self {
-        case .claude: "Claude Code"
-        case .codex: "Codex CLI"
         }
     }
 }

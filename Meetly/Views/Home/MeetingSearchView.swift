@@ -10,11 +10,6 @@ struct MeetingSearchView: View {
     let sessions: [MeetingSession]
     /// Bumped by ⌘K so pressing it again refocuses (and selects) the field.
     let focusRequest: Int
-    /// False while the title-bar pill is still morphing into the field; the field and results fade in after.
-    let isRevealed: Bool
-    let fieldAnchor: LiquidAnchor
-    /// Called once the field has its frame, so the pill can morph into it.
-    let onFieldLaidOut: () -> Void
     let actions: (MeetingSession) -> MeetingItemActions
     let onClose: () -> Void
 
@@ -37,16 +32,12 @@ struct MeetingSearchView: View {
 
         VStack(alignment: .leading, spacing: 0) {
             searchField(results: results)
-                .background(LiquidAnchorView(anchor: fieldAnchor))
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { _ in
                     guard !didReportLayout else { return }
                     didReportLayout = true
-                    // After this layout pass lands in AppKit, so the anchor has its frame
-                    // and the field is in the window and can take focus.
-                    DispatchQueue.main.async {
-                        isFieldFocused = true
-                        onFieldLaidOut()
-                    }
+                    // After this layout pass lands in AppKit, so the field is in the window
+                    // and can take focus.
+                    DispatchQueue.main.async { isFieldFocused = true }
                 }
                 .padding(.bottom, 22)
 
@@ -60,8 +51,6 @@ struct MeetingSearchView: View {
                 }
                 resultsSection(results: results)
             }
-            .opacity(isRevealed ? 1 : 0)
-            .offset(y: isRevealed ? 0 : -6)
         }
         .frame(maxWidth: 760, alignment: .leading)
         .padding(.horizontal, 32)
@@ -69,11 +58,8 @@ struct MeetingSearchView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .appPanelBackground(AppTheme.bgPrimary)
         // Focus set while the view is still being inserted is dropped, so it's also set once
-        // the field is laid out (above) and again when the morph reveals it.
+        // the field is laid out (above).
         .task { isFieldFocused = true }
-        .onChange(of: isRevealed) { _, revealed in
-            if revealed { isFieldFocused = true }
-        }
         .onAppear {
             let selection = selection
             keyMonitor.start(moveSelection: { selection.move(by: $0) }, escape: handleEscape, ask: askLibrary)
@@ -132,8 +118,6 @@ struct MeetingSearchView: View {
         }
     }
 
-    /// The morph hands over to this field: its background appears at once (the same color
-    /// and shape as the morph), and its contents fade in.
     private func searchField(results: [MeetingSession]) -> some View {
         HStack(spacing: 12) {
             Image(systemName: "magnifyingglass")
@@ -170,18 +154,14 @@ struct MeetingSearchView: View {
                 .help(search.text.isEmpty ? "Close search" : "Clear search")
         }
         .padding(.horizontal, 18)
-        .opacity(isRevealed ? 1 : 0)
         .frame(height: 56)
         .overlay(
-            RoundedRectangle(cornerRadius: SearchMorphDriver.fieldCorner, style: .continuous)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(isFieldFocused ? AppTheme.focusRing : AppTheme.border, lineWidth: 1)
-                .opacity(isRevealed ? 1 : 0)
         )
         .background(
-            RoundedRectangle(cornerRadius: SearchMorphDriver.fieldCorner, style: .continuous)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(AppTheme.bgInput)
-                .opacity(isRevealed ? 1 : 0)
-                .transaction { $0.animation = nil }
         )
         .contentShape(Rectangle())
         .onTapGesture { isFieldFocused = true }

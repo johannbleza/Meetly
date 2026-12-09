@@ -14,12 +14,6 @@ struct SessionDetailView: View {
     var onUnarchive: (() -> Void)?
     var onExport: (() -> Void)?
     var onDelete: (() -> Void)?
-    /// While the home page's featured card rises into this header (see `MeetingHeroMotion`):
-    /// the card stands in for the date and title, and the tabs open up between the title and
-    /// the summary.
-    var hero: MeetingHeroMotion?
-    /// Where this page reports the header and tab bar positions the card's motion aims for.
-    var heroAnchor: MeetingHeroAnchor?
 
     @Environment(\.modelContext) private var modelContext
     @State private var qaController: MeetingQAController?
@@ -59,7 +53,6 @@ struct SessionDetailView: View {
 
     private static let columnWidth = AppTheme.pageMaxWidth
     /// A file is being dragged over the page.
-    @State private var isDropTargeted = false
     private static let bottomAnchorID = "detail-bottom"
 
     var body: some View {
@@ -67,27 +60,14 @@ struct SessionDetailView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     header
-                        .onGeometryChange(for: CGFloat.self) { proxy in
-                            proxy.frame(in: .named(MeetingHeroAnchor.coordinateSpace)).minY
-                        } action: { heroAnchor?.pageHeaderTop = $0 }
                     tabBar
                         .padding(.top, 22)
                         .padding(.bottom, 24)
-                        .onGeometryChange(for: CGFloat.self) { proxy in
-                            proxy.size.height
-                        } action: { heroAnchor?.tabBlockHeight = $0 }
-                        // Opens from the bottom: the gap under the title grows into the tabs.
-                        .mask(alignment: .bottom) {
-                            Rectangle().frame(height: hero.map { $0.tabBlockHeight - $0.summaryShift * (1 - $0.progress) })
-                        }
-                        .offset(y: heroBodyOffset)
                     TranscriptionJobBanner(sessionID: session.id)
-                        .offset(y: heroBodyOffset)
                     // Each tab slides across instead of crossfading over the last one. Applied
                     // to the tab's views one by one (a Group), so the transcript stays lazy.
                     Group { tabContent }
                         .transition(.slide(forward: tabForward, distance: pageWidth))
-                        .offset(y: heroBodyOffset)
                     Color.clear
                         .frame(height: 1)
                         .id(Self.bottomAnchorID)
@@ -119,7 +99,6 @@ struct SessionDetailView: View {
         .onChange(of: showsTranslation) { _, _ in loadTranscriptRows() }
         .onChange(of: session.translationLanguage) { _, _ in loadTranscriptRows() }
         .onChange(of: session.speakerNamesJSON) { _, _ in loadTranscriptRows() }
-        .onChange(of: session.speakersIdentifiedAt) { _, _ in loadTranscriptRows() }
         .alert("Rename \(renamingSpeakerKey.map { session.speakerName(for: $0) } ?? "")", isPresented: Binding(
             get: { renamingSpeakerKey != nil },
             set: { if !$0 { renamingSpeakerKey = nil } }
@@ -135,15 +114,6 @@ struct SessionDetailView: View {
             Text(renamingSpeakerKey == "me"
                  ? "Your name in this meeting. Set it for every meeting in Settings ▸ General."
                  : "Every line from this speaker in this meeting gets the name. Leave it empty to go back to the default.")
-        }
-        // Files, folders and images dropped anywhere on the page are attached to the meeting.
-        .onDrop(of: DroppedAttachments.acceptedTypes, isTargeted: $isDropTargeted) { providers in
-            Task {
-                let urls = await DroppedAttachments.loadAsContext(from: providers)
-                guard !urls.isEmpty else { return }
-                withAnimation(AttachmentMotion.pop) { session.addContext(urls) }
-            }
-            return true
         }
         .appPanelBackground(AppTheme.bgPrimary)
         .background(alignment: .topLeading) { keyboardShortcuts }
@@ -201,26 +171,14 @@ struct SessionDetailView: View {
             HStack(alignment: .center, spacing: 12) {
                 metadataLine
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .opacity(hero == nil ? 1 : 0)
                 headerActions
-                    .opacity(Double(hero?.progress ?? 1))
             }
             EditableMeetingTitle(session: session, isEditing: $isEditingTitle)
-                .opacity(hero == nil ? 1 : 0)
             if !session.attendees.isEmpty {
                 AttendeesLine(attendees: session.attendees)
-                    .opacity(hero == nil ? 1 : 0)
             }
             MeetingTagsRow(session: session)
-                .opacity(hero == nil ? 1 : 0)
         }
-    }
-
-    /// Everything under the header starts with its summary exactly under the featured card's
-    /// summary, and moves with it into place.
-    private var heroBodyOffset: CGFloat {
-        guard let hero else { return 0 }
-        return (-hero.lift - hero.summaryShift) * (1 - hero.progress)
     }
 
     private var metadataLine: some View {
@@ -258,9 +216,6 @@ struct SessionDetailView: View {
             session: session,
             onRename: { isEditingTitle = true },
             onRetranscribe: canRetranscribe ? { isRetranscribing = true } : nil,
-            onIdentifySpeakers: canRetranscribe && SpeakerModelStore.shared.isInstalled
-                && session.segments.contains(where: { $0.speaker == .other })
-                ? { TranscriptionJobs.shared.identifySpeakers(session) } : nil,
             onSetTemplate: isMeetingInUse ? nil : { template in setSummaryTemplate(template) },
             onSetLanguage: { language in
                 let app = AppSettings.transcriptionLanguage
@@ -360,9 +315,6 @@ struct SessionDetailView: View {
                     .lineSpacing(5)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
-                    // The featured card's summary sits exactly here while it opens into this
-                    // page. Two copies of the text never line up exactly, so only one is shown.
-                    .opacity(hero == nil ? 1 : 0)
             }
         } else if !isSearching, TranscriptionJobs.shared.jobs[session.id] == nil {
             EmptySummaryCard(controller: summaryController)
@@ -484,11 +436,7 @@ struct SessionDetailView: View {
                 }
             } else {
                 let currentID = currentPlayingRowID(in: rows)
-                let marks = BookmarkPlacement(bookmarks: session.bookmarks, rows: rows.map { ($0.id, $0.startTime) })
                 ForEach(rows) { row in
-                    ForEach(marks.before[row.id] ?? []) { bookmark in
-                        bookmarkRow(bookmark)
-                    }
                     TranscriptRowView(
                         row: row,
                         isCurrent: row.id == currentID,
@@ -498,22 +446,8 @@ struct SessionDetailView: View {
                     )
                     .equatable()
                 }
-                ForEach(marks.trailing) { bookmark in
-                    bookmarkRow(bookmark)
-                }
             }
         }
-    }
-
-    private func bookmarkRow(_ bookmark: MeetingBookmark) -> some View {
-        TranscriptBookmarkRow(
-            bookmark: bookmark,
-            elapsedText: MeetingMarkdownExporter.elapsedTimestamp(bookmark.date, since: session.startedAt),
-            canPlay: audioPlayer.hasAudio && audioPlayer.canPlay(at: bookmark.date),
-            onPlay: { audioPlayer.play(from: bookmark.date) },
-            onSetNote: { session.setNote($0, ofBookmark: bookmark.id) },
-            onRemove: { session.removeBookmark(bookmark.id) }
-        )
     }
 
     private var isMeetingInUse: Bool { isInUse || TranscriptionJobs.shared.jobs[session.id] != nil }
@@ -582,12 +516,6 @@ struct SessionDetailView: View {
                 text: $questionText,
                 isDisabled: !(qaController?.canAsk ?? false),
                 onResume: onContinue,
-                contextItems: session.contextItems,
-                onAddContext: {
-                    Task { session.addContext(await ContextPicker.pick()) }
-                },
-                onRemoveContext: session.removeContext,
-                isDropTargeted: isDropTargeted,
                 onSend: ask
             )
             .frame(maxWidth: Self.columnWidth)
@@ -840,13 +768,14 @@ private struct MeetingShareButton: View {
     var onRename: (() -> Void)?
     /// Nil when there's no saved audio, or it's recording or already transcribing.
     var onRetranscribe: (() -> Void)?
-    var onIdentifySpeakers: (() -> Void)?
     var onSetTemplate: ((SummaryTemplate) -> Void)?
     var onSetLanguage: ((String) -> Void)?
     var onExport: (() -> Void)?
     var onArchive: (() -> Void)?
     var onUnarchive: (() -> Void)?
     var onDelete: (() -> Void)?
+
+    @State private var languageChoices: [(code: String, name: String)] = []
 
     var body: some View {
         HStack(spacing: 0) {
@@ -882,18 +811,11 @@ private struct MeetingShareButton: View {
                 }
                 Button("Re-transcribe…") { onRetranscribe?() }
                     .disabled(onRetranscribe == nil)
-                Button("Identify Speakers") { onIdentifySpeakers?() }
-                    .disabled(onIdentifySpeakers == nil)
-                    .help(SpeakerModelStore.shared.isInstalled
-                          ? "Tell the people on the call apart from the saved meeting audio"
-                          : "Install speaker identification in Settings ▸ Transcription")
                 if let onSetLanguage {
                     Menu("Transcription Language") {
-                        let current = session.transcriptionLanguage ?? AppSettings.transcriptionLanguage
                         languageItem("Same as Settings (\(TranscriptionLanguage.displayName(for: AppSettings.transcriptionLanguage)))", AppSettings.transcriptionLanguage, isOn: session.transcriptionLanguage == nil, onSetLanguage)
                         Divider()
-                        languageItem(TranscriptionLanguage.displayName(for: TranscriptionLanguage.detect), TranscriptionLanguage.detect, isOn: session.transcriptionLanguage != nil && current == TranscriptionLanguage.detect, onSetLanguage)
-                        ForEach(TranscriptionLanguage.choices, id: \.code) { choice in
+                        ForEach(languageChoices, id: \.code) { choice in
                             languageItem(choice.name, choice.code, isOn: session.transcriptionLanguage == choice.code, onSetLanguage)
                         }
                     }
@@ -956,6 +878,7 @@ private struct MeetingShareButton: View {
         .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(AppTheme.bgSidebar))
         .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(AppTheme.border, lineWidth: 1))
         .fixedSize()
+        .task { languageChoices = await TranscriptionLanguage.choices() }
     }
 }
 
