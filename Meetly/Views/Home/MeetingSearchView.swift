@@ -1,24 +1,22 @@
 import AppKit
 import SwiftUI
 
-/// Search mode (⌘K): a large search field over a list of every meeting, active and archived,
-/// each previewing where the query matched. ↑/↓ or ⌃N/⌃P move the selection, Return opens it,
-/// Escape clears the query and then leaves search mode.
+/// Search mode (⌘K): the results for the title-bar search field (`TitleBarSearchField`), every
+/// meeting, active and archived, each previewing where the query matched. ↑/↓ or ⌃N/⌃P move the
+/// selection, Return opens it, Escape clears the query and then leaves search mode.
 struct MeetingSearchView: View {
     let search: SidebarSearchModel
     /// Every meeting, newest first.
     let sessions: [MeetingSession]
-    /// Bumped by ⌘K so pressing it again refocuses (and selects) the field.
-    let focusRequest: Int
+    /// Bumped by Return in the title-bar field: opens the selected result.
+    let submitRequest: Int
     let actions: (MeetingSession) -> MeetingItemActions
     let onClose: () -> Void
 
-    @FocusState private var isFieldFocused: Bool
     /// A shared object, not `@State` values: the key monitor's closure outlives this view value,
     /// and writes through a stale copy's state never reached the list.
     @State private var selection = SearchSelection()
     @State private var keyMonitor = SearchKeyMonitor()
-    @State private var didReportLayout = false
     @State private var library = LibraryQuestionController()
 
     private static let recentLimit = 8
@@ -31,16 +29,6 @@ struct MeetingSearchView: View {
         let results = results
 
         VStack(alignment: .leading, spacing: 0) {
-            searchField(results: results)
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { _ in
-                    guard !didReportLayout else { return }
-                    didReportLayout = true
-                    // After this layout pass lands in AppKit, so the field is in the window
-                    // and can take focus.
-                    DispatchQueue.main.async { isFieldFocused = true }
-                }
-                .padding(.bottom, 22)
-
             Group {
                 if library.question != nil {
                     LibraryAnswerCard(library: library, sessions: sessions, open: { actions($0).onOpen() })
@@ -54,18 +42,15 @@ struct MeetingSearchView: View {
         }
         .frame(maxWidth: 760, alignment: .leading)
         .padding(.horizontal, 32)
-        .padding(.top, 36)
+        .padding(.top, 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .appPanelBackground(AppTheme.bgPrimary)
-        // Focus set while the view is still being inserted is dropped, so it's also set once
-        // the field is laid out (above).
-        .task { isFieldFocused = true }
         .onAppear {
             let selection = selection
             keyMonitor.start(moveSelection: { selection.move(by: $0) }, escape: handleEscape, ask: askLibrary)
         }
         .onDisappear { keyMonitor.stop() }
-        .onChange(of: focusRequest) { _, _ in isFieldFocused = true }
+        .onChange(of: submitRequest) { _, _ in open(results: results) }
         // Keep the selection on the first result as the results change.
         .onChange(of: results.map(\.id), initial: true) { _, ids in
             selection.resultIDs = ids
@@ -118,55 +103,6 @@ struct MeetingSearchView: View {
         }
     }
 
-    private func searchField(results: [MeetingSession]) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 18, weight: .medium))
-                .foregroundStyle(AppTheme.textSecondary)
-
-            TextField("Search meetings, transcripts and summaries", text: Bindable(search).text)
-                .textFieldStyle(.plain)
-                .font(.system(size: 20))
-                .foregroundStyle(AppTheme.textPrimary)
-                .focused($isFieldFocused)
-                .onSubmit { open(results: results) }
-
-            if !search.text.isEmpty {
-                Button {
-                    search.text = ""
-                    isFieldFocused = true
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 16))
-                        .foregroundStyle(AppTheme.textSecondary)
-                }
-                .buttonStyle(.plain)
-                .clickableCursor()
-                .accessibilityLabel("Clear search")
-            }
-
-            Text("esc")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(AppTheme.textSecondary)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(RoundedRectangle(cornerRadius: 4, style: .continuous).stroke(AppTheme.border, lineWidth: 1))
-                .help(search.text.isEmpty ? "Close search" : "Clear search")
-        }
-        .padding(.horizontal, 18)
-        .frame(height: 56)
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(isFieldFocused ? AppTheme.focusRing : AppTheme.border, lineWidth: 1)
-        )
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(AppTheme.bgInput)
-        )
-        .contentShape(Rectangle())
-        .onTapGesture { isFieldFocused = true }
-    }
-
     private func header(count: Int) -> String {
         guard search.isSearching else { return "Recent meetings" }
         return count == 1 ? "1 meeting" : "\(count) meetings"
@@ -185,7 +121,6 @@ struct MeetingSearchView: View {
             onClose()
         } else {
             search.text = ""
-            isFieldFocused = true
         }
     }
 

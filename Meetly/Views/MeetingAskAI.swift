@@ -134,20 +134,19 @@ struct MeetingAskBar: View {
         HStack(spacing: 10) {
             if let onResume {
                 Button(action: onResume) {
-                    Label("Resume", systemImage: "play.fill")
+                    Image(systemName: "play.fill")
                         .font(.system(size: 13, weight: .medium))
-                        .labelStyle(.titleAndIcon)
                         .foregroundStyle(AppTheme.textPrimary)
-                        .padding(.horizontal, 16)
-                        .frame(height: 40)
-                        .background(Capsule().fill(AppTheme.bgSidebar))
-                        .overlay(Capsule().stroke(AppTheme.border, lineWidth: 1))
-                        .contentShape(Capsule())
+                        .frame(width: 40, height: 40)
+                        .background(Circle().fill(AppTheme.bgSidebar))
+                        .overlay(Circle().stroke(AppTheme.border, lineWidth: 1))
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .clickableCursor()
                 .fixedSize()
-                .help("Keep recording into this meeting. The summary is regenerated when you stop.")
+                .help("Resume recording into this meeting. The summary is regenerated when you stop.")
+                .accessibilityLabel("Resume")
             }
 
             HStack(spacing: 8) {

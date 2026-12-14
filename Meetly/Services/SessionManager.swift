@@ -95,6 +95,11 @@ final class SessionManager {
     var debugModelContext: ModelContext? { modelContext }
     #endif
     private var partialMessageIDs: [Speaker: UUID] = [:]
+    /// Mic transcripts that still match speech from the meeting audio.
+    private var micBleedFilter = MicBleedFilter()
+    private var heldMicFinals: [HeldMicFinal] = []
+    /// Newest meeting audio already covered by a final transcript, on the `systemUptime` clock.
+    private var transcribedSystemSpeechUptime: TimeInterval?
     private var lastFinalTranscriptAt: [Speaker: Date] = [:]
     private var pausedAt: Date?
     private var accumulatedPausedDuration: TimeInterval = 0
@@ -123,6 +128,12 @@ final class SessionManager {
     #endif
 
     private let transcriptMergePauseThreshold: TimeInterval = 3
+    /// Meeting audio older than this can't explain a new mic transcript, even if its own transcript is late.
+    private let micBleedOverlapWindow: TimeInterval = 4
+    /// Longest a mic transcript waits for the meeting-audio transcript it might duplicate.
+    private let micHoldDuration: TimeInterval = 5
+    /// Quiet this long means the meeting-audio utterance is over.
+    private let systemUtteranceEndSilence: TimeInterval = 0.7
     private let autoStopCountdown: TimeInterval = 15
     /// Longer than the call-ended countdown: nothing else suggests the user has left.
     private let idleStopCountdown: TimeInterval = 60
@@ -132,6 +143,12 @@ final class SessionManager {
         let segmentCountAtStart: Int
         let previousEndedAt: Date?
         let previousGapDuration: TimeInterval?
+    }
+
+    private struct HeldMicFinal {
+        let text: String
+        let receivedAt: Date
+        let spokenAt: Date?
     }
 
     var isMeetingActive: Bool {
@@ -283,6 +300,9 @@ final class SessionManager {
         audioSourceRouter.reset()
         chatMessages = []
         liveCaptions = []
+        micBleedFilter.reset()
+        heldMicFinals = []
+        transcribedSystemSpeechUptime = nil
         transcriptHistory = []
         activeQuestion = nil
         activeAnswer = nil
@@ -293,14 +313,22 @@ final class SessionManager {
         pausedAt = nil
         accumulatedPausedDuration = 0
 
-        guard await requestMicrophonePermission() else {
+        // E2E runs never open the mic, and a Debug build signed differently has no permission.
+        var needsMicrophone = true
+        #if DEBUG
+        needsMicrophone = !E2EDriver.isActive
+        #endif
+        if needsMicrophone, await !requestMicrophonePermission() {
             errorMessage = "Microphone permission is required to start a meeting."
             return
         }
 
-        guard await AppleSpeechChannel.requestAuthorization() else {
-            errorMessage = "Speech recognition permission is required to transcribe meetings."
-            return
+        // Whisper runs without this permission; prepare() requests it if a meeting falls back to Apple Speech.
+        if AppSettings.transcriptionEngine == .appleSpeech {
+            guard await AppleSpeechChannel.requestAuthorization() else {
+                errorMessage = "Speech recognition permission is required to transcribe meetings."
+                return
+            }
         }
 
         let session: MeetingSession
@@ -363,6 +391,11 @@ final class SessionManager {
                 }
             }
 
+            // After the picker, which clears warningMessage on success.
+            if let notice = transcriptionService.fallbackNotice {
+                warningMessage = [warningMessage, notice].compactMap { $0 }.joined(separator: " ")
+            }
+
         } catch {
             errorMessage = error.localizedDescription
             await stopMeeting(saveSummary: false)
@@ -420,8 +453,8 @@ final class SessionManager {
         let transcription = transcriptionService
 
         let recorder = audioRecorder
-        router.onMicBuffer = { buffer in
-            recorder.write(buffer, from: .mic)
+        router.onMicBuffer = { buffer, arrivedAt in
+            recorder.write(buffer, from: .mic, arrivedAt: arrivedAt)
             transcription.feedMicBuffer(buffer)
         }
         router.onSystemBuffer = { buffer in
@@ -473,6 +506,7 @@ final class SessionManager {
         isMicrophoneMuted = muted
         audioCaptureService.setMicrophoneMuted(muted)
         if muted {
+            audioSourceRouter.finishMicStretch()
             finalizePartialMessage(for: .me)
             removeCaption(for: .me)
         }
@@ -482,8 +516,10 @@ final class SessionManager {
         guard state == .recording else { return }
 
         await audioCaptureService.pause()
+        audioSourceRouter.finishMicStretch()
         await transcriptionService.pause()
         await audioRecorder.finishRun()
+        releaseHeldMicFinals()
         finalizePartialMessages()
         liveCaptions = []
         pausedAt = Date()
@@ -526,8 +562,10 @@ final class SessionManager {
         suppressedSource = meetingDetector.activeMeeting?.source
 
         await audioCaptureService.stop()
+        audioSourceRouter.finishMicStretch()
         await transcriptionService.stop()
         await audioRecorder.finishRun()
+        releaseHeldMicFinals()
 
         overlayPresentation = .hidden
         // The overlay goes away and the main window comes back.
@@ -553,6 +591,8 @@ final class SessionManager {
         } else if let currentSession {
             currentSession.endedAt = .now
             try? modelContext?.save()
+            // Tells the remote speakers apart in the background, from the saved meeting audio.
+            TranscriptionJobs.shared.identifySpeakersAfterMeeting(currentSession)
 
             if saveSummary {
                 lastCompletedSessionID = currentSession.id
@@ -884,7 +924,11 @@ final class SessionManager {
         if overlayPresentation == .hidden {
             showOverlay()
         }
-        await askQuestion(OverlayQuickPrompt.whatToSay)
+        await askQuestion(
+            OverlayQuickPrompt.whatToSay,
+            instruction: OverlayQuickPrompt.whatToSayInstruction(myLabel: ChatMessageSender.me.label),
+            focusOnRecent: true
+        )
     }
 
     /// Rewrites the latest overlay answer (Shorter, Bullets, Longer). Asked in the same chat, so
@@ -898,14 +942,19 @@ final class SessionManager {
     func askQuestion(
         _ text: String,
         instruction: String? = nil,
-        shownAs: String? = nil
+        shownAs: String? = nil,
+        focusOnRecent: Bool = false
     ) async {
         let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty, isMeetingActive else { return }
         noteRecordingActivity()
 
         let conversationID = overlayQAConversationID
-        let conversationHistory = MeetingContextBuilder.conversationHistoryText(from: overlayQAMessages)
+        // "What to say" replies to the moment, so earlier answers (a recap) mustn't pull it back
+        // to the whole meeting. It stays in the chat, so Shorter / Longer still see it.
+        let conversationHistory = focusOnRecent
+            ? nil
+            : MeetingContextBuilder.conversationHistoryText(from: overlayQAMessages)
         let askedSession = currentSession
         let askedAt = Date.now
         let userMessage = ChatMessage(
@@ -919,7 +968,7 @@ final class SessionManager {
         activeAnswer = nil
 
         guard aiService.isAvailable else {
-            let message = aiService.availabilityMessage ?? "Apple Intelligence is unavailable on this Mac."
+            let message = aiService.availabilityMessage ?? "AI is unavailable right now."
             errorMessage = message
             appendOverlayAnswer(message, conversationID: conversationID)
             return
@@ -928,7 +977,7 @@ final class SessionManager {
         isAwaitingAnswer = true
 
         do {
-            let transcript = transcriptContext()
+            let transcript = focusOnRecent ? replyTranscriptContext() : transcriptContext()
             let answer = try await aiService.answerQuestion(
                 transcript: transcript,
                 question: instruction ?? question,
@@ -973,6 +1022,13 @@ final class SessionManager {
         guard text != "…" else { return }
         noteRecordingActivity()
 
+        if speaker == .other {
+            micBleedFilter.recordSystemText(text, isFinal: false)
+            discardMicBleed()
+        } else if shouldHideMicPartial(text) {
+            return
+        }
+
         showCaption(text, for: sender)
 
         if let existingID = partialMessageIDs[speaker],
@@ -994,7 +1050,91 @@ final class SessionManager {
     private func handleFinalTranscript(text: String, speaker: Speaker, spokenAt: Date?) {
         noteRecordingActivity()
 
-        commitFinalTranscript(text: text, speaker: speaker, timestamp: .now, spokenAt: spokenAt)
+        switch speaker {
+        case .other:
+            micBleedFilter.recordSystemText(text, isFinal: true)
+            discardMicBleed()
+            commitFinalTranscript(text: text, speaker: .other, timestamp: .now, spokenAt: spokenAt)
+            markSystemTranscriptCaughtUpIfQuiet()
+        case .me:
+            if micBleedFilter.isBleed(text) {
+                discardMicPartial()
+            } else if isSystemTranscriptBehind {
+                // The transcript this might duplicate hasn't been decoded yet. Wait for it
+                // rather than show a "You" line that would then have to be taken back.
+                discardMicPartial()
+                holdMicFinal(text, spokenAt: spokenAt)
+            } else {
+                commitFinalTranscript(text: text, speaker: .me, timestamp: .now, spokenAt: spokenAt)
+            }
+        }
+    }
+
+    /// Mic captions wait while meeting audio is untranscribed, unless the user was already
+    /// talking: speaker bleed starts with the meeting audio, never ahead of it.
+    private func shouldHideMicPartial(_ text: String) -> Bool {
+        if micBleedFilter.isBleed(text) {
+            discardMicPartial()
+            return true
+        }
+        return partialMessageIDs[.me] == nil && isSystemTranscriptBehind
+    }
+
+    private var isSystemTranscriptBehind: Bool {
+        guard let lastSpeech = audioSourceRouter.lastSystemSpeechUptime,
+              ProcessInfo.processInfo.systemUptime - lastSpeech <= micBleedOverlapWindow else {
+            return false
+        }
+        guard let transcribedSystemSpeechUptime else { return true }
+        return lastSpeech > transcribedSystemSpeechUptime
+    }
+
+    /// Once a final covers all the meeting audio heard so far, anything still held didn't match it,
+    /// so it's the user's own speech.
+    private func markSystemTranscriptCaughtUpIfQuiet() {
+        guard let lastSpeech = audioSourceRouter.lastSystemSpeechUptime,
+              ProcessInfo.processInfo.systemUptime - lastSpeech >= systemUtteranceEndSilence else {
+            return
+        }
+        transcribedSystemSpeechUptime = lastSpeech
+        releaseHeldMicFinals()
+    }
+
+    private func discardMicBleed() {
+        heldMicFinals.removeAll { micBleedFilter.isBleed($0.text) }
+        if let caption = liveCaptions.first(where: { $0.speaker == .me }),
+           micBleedFilter.isBleed(caption.text) {
+            discardMicPartial()
+        }
+    }
+
+    private func discardMicPartial() {
+        if let id = partialMessageIDs[.me] {
+            chatMessages.removeAll { $0.id == id }
+        }
+        partialMessageIDs[.me] = nil
+        removeCaption(for: .me)
+    }
+
+    private func holdMicFinal(_ text: String, spokenAt: Date?) {
+        let held = HeldMicFinal(text: text, receivedAt: .now, spokenAt: spokenAt)
+        heldMicFinals.append(held)
+        Task { [weak self, micHoldDuration] in
+            try? await Task.sleep(for: .seconds(micHoldDuration))
+            self?.releaseExpiredMicFinals()
+        }
+    }
+
+    private func releaseExpiredMicFinals() {
+        let expired = heldMicFinals.filter { Date().timeIntervalSince($0.receivedAt) >= micHoldDuration }
+        heldMicFinals.removeAll { Date().timeIntervalSince($0.receivedAt) >= micHoldDuration }
+        expired.forEach { commitFinalTranscript(text: $0.text, speaker: .me, timestamp: $0.receivedAt, spokenAt: $0.spokenAt) }
+    }
+
+    private func releaseHeldMicFinals() {
+        let held = heldMicFinals
+        heldMicFinals = []
+        held.forEach { commitFinalTranscript(text: $0.text, speaker: .me, timestamp: $0.receivedAt, spokenAt: $0.spokenAt) }
     }
 
     private func showCaption(_ text: String, for sender: ChatMessageSender) {
@@ -1111,6 +1251,31 @@ final class SessionManager {
         }
 
         return lines.joined(separator: "\n")
+    }
+
+    /// The transcript for "What to say": a little background, then the latest exchange under its
+    /// own heading. Sized so Apple Intelligence's 60-line cut (`TranscriptTrimmer.recentLines`)
+    /// never drops a heading.
+    private func replyTranscriptContext(now: Date = .now) -> String {
+        let messages = chatMessages.filter { $0.kind == .transcript }
+        guard !messages.isEmpty else { return transcriptContext() }
+        let lines = messages.map { "[\($0.sender.label)] \($0.text)" }
+
+        // The last 90 seconds, but at least 6 lines and at most 16.
+        let windowStart = messages.firstIndex { now.timeIntervalSince($0.timestamp) <= 90 } ?? messages.count
+        let recentStart = max(lines.count - 16, min(windowStart, lines.count - 6), 0)
+        let recent = lines[recentStart...]
+        var earlier = Array(lines[..<recentStart].suffix(30))
+        while earlier.joined(separator: "\n").count > 3_000, earlier.count > 1 {
+            earlier.removeFirst()
+        }
+
+        var sections: [String] = []
+        if !earlier.isEmpty {
+            sections.append("Earlier in the meeting (background only):\n" + earlier.joined(separator: "\n"))
+        }
+        sections.append("Most recent (respond to this; the last line is the latest):\n" + recent.joined(separator: "\n"))
+        return sections.joined(separator: "\n\n")
     }
 
     /// Stops the summary a stopping meeting is writing. The meeting is kept as it is, with its
@@ -1241,6 +1406,7 @@ extension SessionManager {
             overlayDemoTask = Task { @MainActor [weak self] in
                 guard let self else { return }
                 let started = Date.now
+                var partials = 0
                 let answer: String
                 do {
                     answer = try await aiService.answerQuestion(
@@ -1249,12 +1415,13 @@ extension SessionManager {
                         duringCall: true
                     ) { [weak self] partial in
                         guard let self, isAwaitingAnswer else { return }
+                        partials += 1
                         activeAnswer = partial.isEmpty ? nil : partial
                     }
                 } catch {
                     answer = "Error: \(error.localizedDescription)"
                 }
-                NSLog("MeetlyDemo askAI %.2fs: %@", Date.now.timeIntervalSince(started), answer)
+                NSLog("MeetlyDemo askAI %.2fs by %@, %d partials: %@", Date.now.timeIntervalSince(started), aiService.lastAnsweredBy?.label ?? "none", partials, answer)
                 activeAnswer = answer
                 isAwaitingAnswer = false
             }

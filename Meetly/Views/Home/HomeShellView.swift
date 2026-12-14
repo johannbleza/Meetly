@@ -49,7 +49,7 @@ struct HomeShellView: View {
     @State private var backStack: [Route] = []
     @State private var forwardStack: [Route] = []
     @State private var search = SidebarSearchModel()
-    /// ⌘K or the title-bar pill: the page is replaced by a large search field over the results.
+    /// ⌘K or the title-bar pill: the pill becomes the search field and the page shows the results.
     @State private var isSearchMode = false
     @State private var listFilter: MeetingListFilter = .meetings
     /// Saved under `layoutDefaultsKey`. Kept in state rather than `@AppStorage`: a change made
@@ -60,6 +60,8 @@ struct HomeShellView: View {
     @State private var calendarMonth = Date.now
     /// Bumped by ⌘K so pressing it again in search mode refocuses the field.
     @State private var searchFocusRequest = 0
+    /// Bumped by Return in the title-bar field, so search mode opens the selected result.
+    @State private var searchSubmitRequest = 0
     @State private var sessionPendingDelete: MeetingSession?
     @State private var showDeleteConfirmation = false
     @State private var mouseNavigation = MouseNavigationMonitor()
@@ -105,7 +107,7 @@ struct HomeShellView: View {
                 E2EDriver.shared.register("setupState") { _ in
                     let checks = SetupChecks.shared
                     await checks.refresh()
-                    return "mic=\(checks.microphone.rawValue) speech=\(checks.speech.rawValue) calendar=\(checks.calendar.rawValue) appleIntelligence=\(checks.appleIntelligenceMessage ?? "available") complete=\(SetupState.isComplete)"
+                    return "mic=\(checks.microphone.rawValue) speech=\(checks.speech.rawValue) calendar=\(checks.calendar.rawValue) appleIntelligence=\(checks.appleIntelligenceMessage ?? "available") tools=\(CLIAgent.allCases.map { "\($0.rawValue):\(checks.tools[$0].map { "\($0)" } ?? "?")" }.joined(separator: ",")) complete=\(SetupState.isComplete)"
                 }
                 E2EDriver.shared.register("openSetup") { [openWindow] _ in
                     openWindow(id: SetupView.windowID)
@@ -115,19 +117,45 @@ struct HomeShellView: View {
                     SettingsWindow.open(with: openWindow)
                     return nil
                 }
-                // retranscribe:<meeting id>,<language>
+                // retranscribe:<meeting id>,<whisper model or apple>,<language>
                 E2EDriver.shared.register("retranscribe") { [modelContext] argument in
                     let parts = argument.split(separator: ",").map(String.init)
-                    guard parts.count == 2, let id = UUID(uuidString: parts[0]),
+                    guard parts.count == 3, let id = UUID(uuidString: parts[0]),
                           let session = try modelContext.fetch(FetchDescriptor<MeetingSession>(predicate: #Predicate { $0.id == id })).first
                     else { throw E2EError("bad arguments") }
                     TranscriptionJobs.shared.retranscribe(
                         session,
-                        language: parts[1],
+                        options: FileTranscriber.Options(whisperModel: WhisperModel(rawValue: parts[1]), language: parts[2]),
                         updateSummary: false,
                         modelContext: modelContext
                     )
                     return nil
+                }
+                // identify:<meeting id>: tells its remote speakers apart; prints the turns.
+                E2EDriver.shared.register("identify") { [modelContext] argument in
+                    guard let id = UUID(uuidString: argument),
+                          let session = try modelContext.fetch(FetchDescriptor<MeetingSession>(predicate: #Predicate { $0.id == id })).first
+                    else { throw E2EError("bad arguments") }
+                    let turns = try await SpeakerIdentifier.turns(sessionID: id) { _ in }
+                    let count = SpeakerIdentifier.apply(turns, to: session)
+                    let turnText = turns.map { String(format: "%.1f-%.1f:%d", $0.start.timeIntervalSince(session.startedAt), $0.end.timeIntervalSince(session.startedAt), $0.speaker) }
+                    return "\(count) speakers; turns \(turnText.joined(separator: " "))"
+                }
+                // installSpeakers / installWhisper:<model>: download into the real models folders.
+                E2EDriver.shared.register("installSpeakers") { _ in
+                    let store = SpeakerModelStore.shared
+                    store.install()
+                    while store.isInstalling { try await Task.sleep(for: .milliseconds(300)) }
+                    if let error = store.lastError { throw E2EError(error) }
+                    return SpeakerModelStore.installedFolder?.path
+                }
+                E2EDriver.shared.register("installWhisper") { argument in
+                    guard let model = WhisperModel(rawValue: argument) else { throw E2EError("bad model") }
+                    let store = WhisperModelStore.shared
+                    store.install(model)
+                    while store.installingModel != nil { try await Task.sleep(for: .milliseconds(300)) }
+                    if let error = store.lastError { throw E2EError(error) }
+                    return store.isInstalled(model) ? "installed" : "not installed"
                 }
                 // exportDoc:<meeting id>,<markdown|pdf|word>,<path>
                 E2EDriver.shared.register("exportDoc") { [modelContext] argument in
@@ -286,7 +314,7 @@ struct HomeShellView: View {
             MeetingSearchView(
                 search: search,
                 sessions: allSessions.sorted { $0.startedAt > $1.startedAt },
-                focusRequest: searchFocusRequest,
+                submitRequest: searchSubmitRequest,
                 actions: { session in
                     itemActions(for: session) {
                         transitionPage(.forward) {
@@ -378,7 +406,13 @@ struct HomeShellView: View {
         .sharedBackgroundVisibility(.hidden)
 
         ToolbarItem(placement: .principal) {
-            TitleBarSearchButton(action: openSearch)
+            TitleBarSearchField(
+                search: search,
+                isSearchMode: isSearchMode,
+                focusRequest: searchFocusRequest,
+                onOpen: openSearch,
+                onSubmit: { searchSubmitRequest += 1 }
+            )
         }
         .sharedBackgroundVisibility(.hidden)
 
@@ -566,26 +600,49 @@ private final class MouseNavigationMonitor {
     }
 }
 
-/// The centered search pill in the title bar. Clicking it (or ⌘K) opens search mode.
-private struct TitleBarSearchButton: View {
-    let action: () -> Void
+/// The centered search pill in the title bar, and search mode's only field. On other pages it's a
+/// placeholder that opens search mode when clicked; in search mode it takes the typing.
+private struct TitleBarSearchField: View {
+    let search: SidebarSearchModel
+    let isSearchMode: Bool
+    /// Bumped by ⌘K, so pressing it (again) focuses the field.
+    let focusRequest: Int
+    let onOpen: () -> Void
+    let onSubmit: () -> Void
 
+    @State private var isFocused = false
     @State private var isHovered = false
 
-    // Built around a real TextField: the toolbar's principal slot drops items without a
-    // control in them (plain views and Buttons never render there). The field only shows the
-    // placeholder; clicks open search mode, whose own field takes the typing.
+    // A real text field either way: the toolbar's principal slot drops items without a control
+    // in them (plain views and Buttons never render there). Outside search mode it isn't
+    // editable, so the window never starts with the cursor in it.
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 12, weight: .medium))
-            TextField("Search meetings", text: .constant(""))
-                .textFieldStyle(.plain)
-                .font(.system(size: 13))
-                .focusable(false)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-            Text("⌘K")
+            TitleBarTextField(
+                text: Bindable(search).text,
+                isFocused: $isFocused,
+                placeholder: isSearchMode ? "Search meetings, transcripts and summaries" : "Search meetings",
+                isEditable: isSearchMode,
+                focusToken: isSearchMode ? focusRequest : nil,
+                onSubmit: onSubmit
+            )
+                .allowsHitTesting(isSearchMode)
+                .accessibilityLabel("Search meetings")
+            if isSearchMode, !search.text.isEmpty {
+                Button {
+                    search.text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 12))
+                }
+                .buttonStyle(.plain)
+                .clickableCursor()
+                .help("Clear search")
+                .accessibilityLabel("Clear search")
+            }
+            Text(isSearchMode ? "esc" : "⌘K")
                 .font(.system(size: 11, weight: .medium))
                 .opacity(0.8)
         }
@@ -595,17 +652,92 @@ private struct TitleBarSearchButton: View {
         .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(AppTheme.bgInput))
         .overlay(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .stroke(isHovered ? AppTheme.border : .clear, lineWidth: 1)
+                .stroke(isFocused ? AppTheme.focusRing : (isHovered ? AppTheme.border : .clear), lineWidth: 1)
         )
         .contentShape(Rectangle())
-        .onTapGesture(perform: action)
+        .onTapGesture { if !isSearchMode { onOpen() } }
         .clickableCursor()
         .onHover { isHovered = $0 }
-        .help("Search meetings (⌘K)")
-        .accessibilityElement(children: .ignore)
+        .help(isSearchMode ? "Search meetings, transcripts and summaries" : "Search meetings (⌘K)")
         .accessibilityLabel("Search meetings")
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction { action() }
+    }
+}
+
+/// An AppKit text field for the title bar: SwiftUI's `@FocusState` never moved the cursor into a
+/// field in the toolbar, so focus is given by `makeFirstResponder` whenever `focusToken` changes
+/// (nil gives it up).
+private struct TitleBarTextField: NSViewRepresentable {
+    @Binding var text: String
+    @Binding var isFocused: Bool
+    let placeholder: String
+    let isEditable: Bool
+    let focusToken: Int?
+    let onSubmit: () -> Void
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField()
+        field.isBordered = false
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = .systemFont(ofSize: 13)
+        field.textColor = NSColor(AppTheme.textPrimary)
+        field.cell?.isScrollable = true
+        field.cell?.wraps = false
+        field.lineBreakMode = .byTruncatingTail
+        field.delegate = context.coordinator
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return field
+    }
+
+    func updateNSView(_ field: NSTextField, context: Context) {
+        context.coordinator.parent = self
+        if field.stringValue != text { field.stringValue = text }
+        field.isEditable = isEditable
+        field.isSelectable = isEditable
+        if field.placeholderString != placeholder {
+            field.placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [
+                .font: NSFont.systemFont(ofSize: 13),
+                .foregroundColor: NSColor(AppTheme.textSecondary),
+            ])
+            field.placeholderString = placeholder
+        }
+        guard context.coordinator.focusToken != focusToken else { return }
+        context.coordinator.focusToken = focusToken
+        // After this update lands, so the field is editable and in the window.
+        DispatchQueue.main.async {
+            guard let window = field.window else { return }
+            if focusToken != nil {
+                if window.makeFirstResponder(field) { context.coordinator.parent.isFocused = true }
+            } else if field.currentEditor() != nil {
+                window.makeFirstResponder(nil)
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: TitleBarTextField
+        var focusToken: Int?
+
+        init(parent: TitleBarTextField) { self.parent = parent }
+
+        func controlTextDidChange(_ notification: Notification) {
+            guard let field = notification.object as? NSTextField else { return }
+            parent.text = field.stringValue
+        }
+
+        func controlTextDidBeginEditing(_ notification: Notification) { parent.isFocused = true }
+        func controlTextDidEndEditing(_ notification: Notification) { parent.isFocused = false }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            guard selector == #selector(NSResponder.insertNewline(_:)) else { return false }
+            parent.onSubmit()
+            return true
+        }
     }
 }
 

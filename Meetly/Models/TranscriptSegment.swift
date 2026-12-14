@@ -40,8 +40,8 @@ final class TranscriptSegment {
     var spokenAt: Date?
     /// This line in `MeetingSession.translationLanguage`, if the transcript was translated.
     var translatedText: String?
-    /// Which remote speaker said a meeting-audio line (1, 2, …), from earlier versions that told
-    /// speakers apart. Nothing sets it now; old meetings keep their numbered speakers.
+    /// Which remote speaker said a meeting-audio line (1, 2, …), once speakers were told apart
+    /// on this Mac (`SpeakerIdentifier`). Nil for "You" and before identification.
     var speakerTag: Int?
     var session: MeetingSession?
 

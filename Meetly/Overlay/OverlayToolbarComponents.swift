@@ -13,6 +13,20 @@ enum MeetingTimeFormatting {
 enum OverlayQuickPrompt {
     static let whatToSay = "What should I say next based on this conversation?"
     static let recap = "Give me a brief recap of what's been discussed so far."
+
+    /// What "What to say" really asks. Shown as `whatToSay`; the transcript it goes with is split
+    /// into background and the latest exchange (`SessionManager.replyTranscriptContext`), so the
+    /// answer replies to what was just said instead of summing up the meeting. `myLabel` is the
+    /// user's own speaker name, never transcript text.
+    static func whatToSayInstruction(myLabel: String) -> String {
+        """
+        Suggest what I should say next in this call. Lines marked [\(myLabel)] are me. \
+        Reply to the latest exchange, in the "Most recent" part of the transcript: above all the \
+        last thing someone else said or asked me. If they asked me a question, answer it. \
+        Use the earlier part only as background. Don't summarize or recap the meeting. \
+        Give one or two sentences I could say out loud as they are, in the first person.
+        """
+    }
 }
 
 struct OverlayToolbarDivider: View {

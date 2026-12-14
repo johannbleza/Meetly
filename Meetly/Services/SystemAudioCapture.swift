@@ -9,6 +9,9 @@ final class SystemAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate, SCCo
     private var isRunning = false
     private var pickerContinuation: CheckedContinuation<Void, Error>?
     private var isObservingPicker = false
+    /// Echo cancellation needs the playback reference in capture order.
+    private static let audioQueue = DispatchQueue(label: "Meetly.SystemAudio", qos: .userInteractive)
+
     /// The stream only wants audio, but ScreenCaptureKit logs an error for every video frame
     /// nothing takes; they're 2×2 pixels, once a second, and dropped here.
     private static let frameQueue = DispatchQueue(label: "Meetly.ScreenFrames", qos: .utility)
@@ -83,7 +86,7 @@ final class SystemAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate, SCCo
     private func startStream(with filter: SCContentFilter) async throws {
         let configuration = makeStreamConfiguration()
         let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
-        try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: .global(qos: .userInteractive))
+        try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: Self.audioQueue)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: Self.frameQueue)
         try await stream.startCapture()
         self.stream = stream

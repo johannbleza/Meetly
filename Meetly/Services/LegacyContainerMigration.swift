@@ -31,13 +31,15 @@ nonisolated enum AppStoragePaths {
         root.appending(path: "Audio", directoryHint: .isDirectory)
     }
 
-    /// Models earlier versions downloaded for Whisper and speaker identification. Nothing reads
-    /// them any more; `RetiredData` deletes them. (Images dropped on meetings, in `DroppedImages`,
-    /// are the user's and stay.)
-    static var retiredFolders: [URL] {
-        ["WhisperModels", "SpeakerModels"].map {
-            defaultRoot.appending(path: $0, directoryHint: .isDirectory)
-        }
+    /// Whisper's downloaded models. Kept at the real folder even in E2E runs: they're big, and
+    /// the same for every store.
+    static var whisperModels: URL {
+        defaultRoot.appending(path: "WhisperModels", directoryHint: .isDirectory)
+    }
+
+    /// SpeakerKit's speaker-identification models; like Whisper's, kept in the real folder.
+    static var speakerModels: URL {
+        defaultRoot.appending(path: "SpeakerModels", directoryHint: .isDirectory)
     }
 
     fileprivate static let storeFileName = "default.store"
@@ -107,30 +109,5 @@ nonisolated enum LegacyContainerMigration {
         }
 
         defaults.set(true, forKey: migratedDefaultsKey)
-    }
-}
-
-/// Removes what Claude, Codex, Whisper and speaker identification left behind once Meets went
-/// Apple-only: their downloaded models (often gigabytes) and settings.
-nonisolated enum RetiredData {
-    private static let doneKey = "didRemoveRetiredData"
-    private static let retiredDefaults = [
-        "aiProvider", "claudeModel", "claudeLiveModel", "codexModel", "codexLiveModel",
-        "aiFallbackEnabled", "aiWebSearchEnabled", "transcriptionEngine", "whisperModel",
-        "identifySpeakers", "whisperInstalledModelFolders",
-    ]
-
-    static func removeIfNeeded() {
-        #if DEBUG
-        // The Debug app shares the real app's folder and defaults.
-        if AppStoragePaths.debugRootOverride != nil { return }
-        #endif
-        let defaults = UserDefaults.standard
-        guard !defaults.bool(forKey: doneKey) else { return }
-        for folder in AppStoragePaths.retiredFolders {
-            try? FileManager.default.removeItem(at: folder)
-        }
-        retiredDefaults.forEach(defaults.removeObject(forKey:))
-        defaults.set(true, forKey: doneKey)
     }
 }

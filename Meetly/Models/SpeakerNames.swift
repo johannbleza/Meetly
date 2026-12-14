@@ -2,7 +2,7 @@ import Foundation
 import SwiftData
 
 /// Names for the people in a meeting. A line's speaker key is "me", "other", or "other-N" for
-/// remote speaker N in meetings whose speakers earlier versions told apart (`speakerTag`). Unnamed, "me" is the name in
+/// remote speaker N once `SpeakerIdentifier` told them apart (`speakerTag`). Unnamed, "me" is the name in
 /// Settings ("You" if none), "other" is "Speaker" and "other-N" is "Speaker N".
 extension TranscriptSegment {
     var speakerKey: String { SpeakerNames.key(speaker, tag: speakerTag) }

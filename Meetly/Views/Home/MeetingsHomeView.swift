@@ -165,16 +165,17 @@ struct MeetingsHomeView: View {
                     .padding(.bottom, 22)
             }
 
-            // The header stays put. Its title rolls inside its own line, like a ticker: up to
-            // Archived, down back to Meetings.
+            // The header stays put. Meetings has no title (the page is plainly the meetings);
+            // "Archived" rolls up into the line from below and back down out of it.
             HStack(spacing: 10) {
                 ZStack(alignment: .leading) {
-                    Text(listTitle(filter))
-                        .font(.system(size: 28, weight: .semibold))
-                        .foregroundStyle(AppTheme.textPrimary)
-                        .fixedSize()
-                        .id(filter)
-                        .transition(Self.titleRoll(filter))
+                    if filter == .archived {
+                        Text(listTitle(filter))
+                            .font(.system(size: 28, weight: .semibold))
+                            .foregroundStyle(AppTheme.textPrimary)
+                            .fixedSize()
+                            .transition(Self.titleRoll(filter))
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .clipped()

@@ -43,12 +43,11 @@ nonisolated final class MeetingAudioRecorder: @unchecked Sendable {
     }
 
     /// Safe to call from capture threads.
-    func write(_ buffer: AVAudioPCMBuffer, from source: Source) {
-        let arrivedAt = Date()
+    func write(_ buffer: AVAudioPCMBuffer, from source: Source, arrivedAt: Date = .now) {
         guard let (folder, runStartedAt) = lock.withLock({ () -> (URL, Date)? in
             guard let folder, let runStartedAt else { return nil }
             return (folder, runStartedAt)
-        }), let copy = Self.copy(buffer) else { return }
+        }), let copy = AudioFormatConverter.copy(buffer) else { return }
 
         queue.async { [self] in
             append(copy, from: source, arrivedAt: arrivedAt, folder: folder, runStartedAt: runStartedAt)
@@ -133,17 +132,5 @@ nonisolated final class MeetingAudioRecorder: @unchecked Sendable {
             try file.write(from: silence)
             remaining -= AVAudioFramePosition(count)
         }
-    }
-
-    private static func copy(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
-        guard let copy = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength) else { return nil }
-        copy.frameLength = buffer.frameLength
-        let source = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: buffer.audioBufferList))
-        let target = UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList)
-        for (from, to) in zip(source, target) {
-            guard let fromData = from.mData, let toData = to.mData else { continue }
-            memcpy(toData, fromData, Int(min(from.mDataByteSize, to.mDataByteSize)))
-        }
-        return copy
     }
 }

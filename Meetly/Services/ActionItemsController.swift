@@ -55,7 +55,7 @@ final class ActionItemsController {
         defer { isGenerating = false }
 
         guard aiService.isAvailable else {
-            errorMessage = aiService.availabilityMessage ?? "Apple Intelligence is unavailable on this Mac."
+            errorMessage = aiService.availabilityMessage ?? "AI is unavailable right now."
             return
         }
 

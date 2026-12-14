@@ -10,7 +10,7 @@ import SwiftData
 @Observable
 final class TranscriptionJobs {
     struct Job: Equatable {
-        enum Kind { case retranscribe, importFile }
+        enum Kind { case retranscribe, importFile, identifySpeakers }
 
         let kind: Kind
         var status: String
@@ -38,13 +38,20 @@ final class TranscriptionJobs {
         failures[sessionID] = nil
     }
 
+    /// The engine and language a new transcription uses: Whisper when its model is installed.
+    static func defaultOptions(language: String? = nil) -> FileTranscriber.Options {
+        let model = AppSettings.transcriptionEngine == .whisper && WhisperModelStore.shared.isInstalled(AppSettings.whisperModel)
+            ? AppSettings.whisperModel : nil
+        return FileTranscriber.Options(whisperModel: model, language: language ?? AppSettings.transcriptionLanguage)
+    }
+
     // MARK: Re-transcribe
 
-    /// Transcribes a meeting's saved audio again, maybe in another language, replacing its
-    /// transcript (hand edits included). Optionally writes a new summary from it.
+    /// Transcribes a meeting's saved audio again with other options, replacing its transcript
+    /// (hand edits included). Optionally writes a new summary from it.
     func retranscribe(
         _ session: MeetingSession,
-        language: String,
+        options: FileTranscriber.Options,
         updateSummary: Bool,
         modelContext: ModelContext
     ) {
@@ -54,12 +61,12 @@ final class TranscriptionJobs {
         guard !files.isEmpty else { return }
 
         failures[sessionID] = nil
-        jobs[sessionID] = Job(kind: .retranscribe, status: "Transcribing…", progress: nil)
+        jobs[sessionID] = Job(kind: .retranscribe, status: "Loading the speech model…", progress: nil)
         tasks[sessionID] = Task {
             defer { finish(sessionID) }
             do {
                 var segments: [(text: String, speaker: Speaker, spokenAt: Date, endedAt: Date)] = []
-                try await transcribe(files: files.map { ($0.url, $0.source, $0.startedAt) }, language: language, sessionID: sessionID) { line, source, fileStart in
+                try await transcribe(files: files.map { ($0.url, $0.source, $0.startedAt) }, options: options, sessionID: sessionID) { line, source, fileStart in
                     segments.append((
                         line.text,
                         source == .mic ? .me : .other,
@@ -68,7 +75,8 @@ final class TranscriptionJobs {
                     ))
                 }
                 try Task.checkCancellation()
-                replaceTranscript(of: session, with: segments, language: language, modelContext: modelContext)
+                replaceTranscript(of: session, with: segments, language: options.language, modelContext: modelContext)
+                await identifySpeakersIfInstalled(session)
                 if updateSummary {
                     await summarize(session, modelContext: modelContext)
                 }
@@ -86,8 +94,8 @@ final class TranscriptionJobs {
     /// Makes a meeting from an audio or video file: copies its audio into the meeting's saved
     /// audio, transcribes it and summarizes it. Returns the new meeting's ID at once.
     @discardableResult
-    func importFile(_ url: URL, modelContext: ModelContext) async -> UUID? {
-        let language = AppSettings.transcriptionLanguage
+    func importFile(_ url: URL, modelContext: ModelContext, options: FileTranscriber.Options? = nil) async -> UUID? {
+        let options = options ?? Self.defaultOptions()
         let asset = AVURLAsset(url: url)
         let duration = (try? await asset.load(.duration).seconds).flatMap { $0.isFinite ? $0 : nil } ?? 0
         let startedAt = await Self.recordingDate(of: asset, url: url)
@@ -98,6 +106,7 @@ final class TranscriptionJobs {
             title: url.deletingPathExtension().lastPathComponent
         )
         session.isArchived = false
+        session.transcriptionLanguage = options.language == AppSettings.transcriptionLanguage ? nil : options.language
         modelContext.insert(session)
         try? modelContext.save()
         let sessionID = session.id
@@ -113,7 +122,7 @@ final class TranscriptionJobs {
                 try Task.checkCancellation()
 
                 var segments: [(text: String, speaker: Speaker, spokenAt: Date, endedAt: Date)] = []
-                try await transcribe(files: [(copy, .system, startedAt)], language: language, sessionID: sessionID) { line, _, fileStart in
+                try await transcribe(files: [(copy, .system, startedAt)], options: options, sessionID: sessionID) { line, _, fileStart in
                     segments.append((line.text, .other, fileStart.addingTimeInterval(line.start), fileStart.addingTimeInterval(line.end)))
                 }
                 try Task.checkCancellation()
@@ -121,7 +130,8 @@ final class TranscriptionJobs {
                     failures[sessionID] = "No speech was found in this file."
                     return
                 }
-                replaceTranscript(of: session, with: segments, language: language, modelContext: modelContext)
+                replaceTranscript(of: session, with: segments, language: options.language, modelContext: modelContext)
+                await identifySpeakersIfInstalled(session)
                 await summarize(session, modelContext: modelContext)
             } catch is CancellationError {
                 failures[sessionID] = "Import stopped. The meeting keeps whatever was transcribed before it stopped."
@@ -136,14 +146,71 @@ final class TranscriptionJobs {
     /// Audio and video types the importer offers.
     static let importableTypes = ["public.audio", "public.movie"]
 
+    // MARK: Speakers
+
+    /// Tells a meeting's remote speakers apart from its saved meeting audio, on this Mac.
+    func identifySpeakers(_ session: MeetingSession) {
+        let sessionID = session.id
+        guard jobs[sessionID] == nil else { return }
+        failures[sessionID] = nil
+        jobs[sessionID] = Job(kind: .identifySpeakers, status: "Telling speakers apart…", progress: nil)
+        tasks[sessionID] = Task {
+            defer { finish(sessionID) }
+            do {
+                try await runIdentification(session)
+            } catch is CancellationError {
+            } catch {
+                logger.error("Identifying speakers failed: \(error.localizedDescription, privacy: .public)")
+                failures[sessionID] = error.localizedDescription
+            }
+        }
+    }
+
+    /// After a meeting, when the models are installed and the setting is on. Quietly skipped otherwise.
+    func identifySpeakersAfterMeeting(_ session: MeetingSession) {
+        guard AppSettings.identifySpeakers, SpeakerModelStore.shared.isInstalled,
+              session.segments.contains(where: { $0.speaker == .other }),
+              MeetingAudioLibrary.files(for: session.id).contains(where: { $0.source == .system }) else { return }
+        identifySpeakers(session)
+    }
+
+    /// Part of a transcription job: a failure here doesn't fail the transcript.
+    private func identifySpeakersIfInstalled(_ session: MeetingSession) async {
+        guard AppSettings.identifySpeakers, SpeakerModelStore.shared.isInstalled,
+              session.segments.contains(where: { $0.speaker == .other }) else { return }
+        do {
+            try await runIdentification(session)
+        } catch {
+            logger.error("Identifying speakers failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private func runIdentification(_ session: MeetingSession) async throws {
+        let sessionID = session.id
+        update(sessionID, status: "Telling speakers apart…", progress: 0)
+        let turns = try await SpeakerIdentifier.turns(sessionID: sessionID) { [weak self] fraction in
+            await MainActor.run { self?.update(sessionID, status: "Telling speakers apart…", progress: fraction) }
+        }
+        try Task.checkCancellation()
+        let count = SpeakerIdentifier.apply(turns, to: session)
+        logger.info("Identified \(count) remote speakers")
+    }
+
     // MARK: Shared
 
     private func transcribe(
         files: [(url: URL, source: MeetingAudioRecorder.Source, startedAt: Date)],
-        language: String,
+        options: FileTranscriber.Options,
         sessionID: UUID,
         add: (FileTranscriber.Line, MeetingAudioRecorder.Source, Date) -> Void
     ) async throws {
+        var runtime: WhisperRuntime?
+        if let model = options.whisperModel {
+            update(sessionID, status: "Loading the speech model…", progress: nil)
+            runtime = try await WhisperModelStore.shared.loadRuntime(for: model, language: options.language)
+        }
+        defer { if let runtime { Task { await runtime.unload() } } }
+
         for (index, file) in files.enumerated() {
             try Task.checkCancellation()
             let report: @Sendable (Double) async -> Void = { [weak self] fraction in
@@ -152,7 +219,12 @@ final class TranscriptionJobs {
                 }
             }
             await report(0)
-            let lines = try await FileTranscriber.transcribe(file.url, language: language, progress: report)
+            let lines: [FileTranscriber.Line]
+            if let runtime {
+                lines = try await FileTranscriber.transcribe(file.url, runtime: runtime, progress: report)
+            } else {
+                lines = try await FileTranscriber.transcribeWithAppleSpeech(file.url, language: options.language, progress: report)
+            }
             for line in lines { add(line, file.source, file.startedAt) }
         }
     }
@@ -172,8 +244,9 @@ final class TranscriptionJobs {
             session.segments.append(segment)
         }
         session.transcriptionLanguage = language == AppSettings.transcriptionLanguage ? nil : language
-        // A translation was of the old lines.
+        // A translation and identified speakers were of the old lines.
         session.translationLanguage = nil
+        session.speakersIdentifiedAt = nil
         try? modelContext.save()
     }
 

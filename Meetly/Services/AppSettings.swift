@@ -12,6 +12,88 @@ enum AppSettings {
         return .standard
     }
 
+    /// Read when a meeting starts; changes apply to the next meeting. Apple Speech by default:
+    /// Whisper needs a model download, but knows more languages (Filipino among them).
+    static var transcriptionEngine: TranscriptionEngine {
+        get {
+            guard let rawValue = defaults.string(forKey: "transcriptionEngine"),
+                  let engine = TranscriptionEngine(rawValue: rawValue) else {
+                return .appleSpeech
+            }
+            return engine
+        }
+        set { defaults.set(newValue.rawValue, forKey: "transcriptionEngine") }
+    }
+
+    static var whisperModel: WhisperModel {
+        get {
+            guard let rawValue = defaults.string(forKey: "whisperModel"),
+                  let model = WhisperModel(rawValue: rawValue) else {
+                return .small
+            }
+            return model
+        }
+        set { defaults.set(newValue.rawValue, forKey: "whisperModel") }
+    }
+
+    /// Apple Intelligence by default, so nothing leaves the Mac until the user picks a tool.
+    static var aiProvider: AIProvider {
+        get {
+            guard let rawValue = defaults.string(forKey: "aiProvider"),
+                  let provider = AIProvider(rawValue: rawValue) else {
+                return .appleIntelligence
+            }
+            return provider
+        }
+        set { defaults.set(newValue.rawValue, forKey: "aiProvider") }
+    }
+
+    /// A model name or alias passed to Claude Code, for summaries and questions after a meeting.
+    static var claudeModel: String {
+        get { defaults.string(forKey: "claudeModel") ?? "sonnet" }
+        set { defaults.set(newValue, forKey: "claudeModel") }
+    }
+
+    /// The Claude model for questions asked during a call. Haiku gets short answers back sooner.
+    /// Empty uses `claudeModel`.
+    static var claudeLiveModel: String {
+        get { defaults.string(forKey: "claudeLiveModel") ?? "haiku" }
+        set { defaults.set(newValue, forKey: "claudeLiveModel") }
+    }
+
+    /// A model name passed to Codex. Empty uses the tool's default.
+    static var codexModel: String {
+        get { defaults.string(forKey: "codexModel") ?? "" }
+        set { defaults.set(newValue, forKey: "codexModel") }
+    }
+
+    /// The Codex model for questions asked during a call. Empty uses `codexModel`.
+    static var codexLiveModel: String {
+        get { defaults.string(forKey: "codexLiveModel") ?? "" }
+        set { defaults.set(newValue, forKey: "codexLiveModel") }
+    }
+
+    /// When the selected tool can't answer (not installed, signed out, out of usage), try the other
+    /// tool, then Apple Intelligence. Sends the meeting to the other tool's company when it kicks in.
+    static var aiFallbackEnabled: Bool {
+        get { defaults.object(forKey: "aiFallbackEnabled") == nil ? true : defaults.bool(forKey: "aiFallbackEnabled") }
+        set { defaults.set(newValue, forKey: "aiFallbackEnabled") }
+    }
+
+    /// Lets Claude and Codex search the web for questions. Off by default: search queries leave
+    /// the Mac, and the transcript they're written next to is untrusted.
+    static var aiWebSearchEnabled: Bool {
+        get { defaults.bool(forKey: "aiWebSearchEnabled") }
+        set { defaults.set(newValue, forKey: "aiWebSearchEnabled") }
+    }
+
+    /// Tell remote speakers apart after each meeting, from its saved audio. On by default; the
+    /// models download the first time.
+    static var identifySpeakers: Bool {
+        get { defaults.object(forKey: "identifySpeakers") == nil ? true : defaults.bool(forKey: "identifySpeakers") }
+        set { defaults.set(newValue, forKey: "identifySpeakers") }
+    }
+
     /// The floating overlay's fill: solid black instead of the slightly see-through dark grey.
     /// Read live by `OverlayGlassStyle.background` through `@AppStorage` with this key.
     static let overlaySolidBackgroundKey = "overlaySolidBackground"
@@ -123,13 +205,6 @@ enum AppSettings {
     static var saveMeetingAudio: Bool {
         get { defaults.object(forKey: "saveMeetingAudio") == nil ? true : defaults.bool(forKey: "saveMeetingAudio") }
         set { defaults.set(newValue, forKey: "saveMeetingAudio") }
-    }
-
-    /// Remove the call's sound, played through the speakers, from the mic (Apple's voice processing).
-    /// On by default; read when the mic starts.
-    static var echoCancellation: Bool {
-        get { defaults.object(forKey: "echoCancellation") == nil ? true : defaults.bool(forKey: "echoCancellation") }
-        set { defaults.set(newValue, forKey: "echoCancellation") }
     }
 
     /// Minutes without speech before a recording stops itself. Zero turns this off.

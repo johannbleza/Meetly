@@ -26,7 +26,7 @@ enum AppleSpeechError: LocalizedError {
 ///
 /// `feed` is called on capture threads and must never hop to the MainActor.
 /// Result callbacks are delivered on the MainActor.
-nonisolated final class AppleSpeechChannel: @unchecked Sendable {
+nonisolated final class AppleSpeechChannel: TranscriptionChannel, @unchecked Sendable {
     private static let liveReportingOptions: Set<SpeechTranscriber.ReportingOption> = [
         .volatileResults,
         .fastResults,

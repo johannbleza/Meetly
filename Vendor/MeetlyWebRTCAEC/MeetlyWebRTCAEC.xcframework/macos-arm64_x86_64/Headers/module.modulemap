@@ -1,0 +1,5 @@
+module MeetlyWebRTCAEC {
+    header "MeetlyWebRTCAEC.h"
+    link "c++"
+    export *
+}

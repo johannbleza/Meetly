@@ -8,7 +8,7 @@ import CoreSpotlight
 import SwiftData
 import SwiftUI
 
-@main
+/// Started by `MeetsMain`, which runs the MCP server instead when asked to.
 struct MeetlyApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var sessionManager: SessionManager
@@ -17,7 +17,6 @@ struct MeetlyApp: App {
 
     init() {
         LegacyContainerMigration.runIfNeeded()
-        RetiredData.removeIfNeeded()
         let sessionManager = SessionManager()
         let container = Self.makeModelContainer()
         _sessionManager = State(initialValue: sessionManager)

@@ -75,7 +75,7 @@ final class MeetingQAController {
         }
 
         guard aiService.isAvailable else {
-            let message = aiService.availabilityMessage ?? "Apple Intelligence is unavailable on this Mac."
+            let message = aiService.availabilityMessage ?? "AI is unavailable right now."
             errorMessage = message
             pendingMessages.append(
                 ChatMessage(kind: .assistantAnswer, sender: .assistant, text: message)

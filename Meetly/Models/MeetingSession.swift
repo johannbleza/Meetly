@@ -14,8 +14,7 @@ final class MeetingSession {
     var transcriptionLanguage: String?
     /// The language the transcript was translated into on this Mac, if it was.
     var translationLanguage: String?
-    /// When the remote speakers were last told apart, from a removed feature: no longer written,
-    /// but kept so the store doesn't have to migrate.
+    /// When the remote speakers were last told apart (`SpeakerIdentifier`).
     var speakersIdentifiedAt: Date?
     /// The names given to this meeting's speakers, JSON `[speaker key: name]` (`speakerNames`).
     /// A string rather than a dictionary so existing stores migrate.
@@ -91,11 +90,14 @@ final class MeetingSession {
     }
 
     /// A title from the AI, unless the user has named the meeting themselves.
-    func applyGeneratedTitle(_ generated: String) {
-        // The user's title, or the calendar event's, says more than a generated one.
-        guard titleEditedAt == nil, calendarEventTitle == nil else { return }
+    /// After a meeting, the user's title or the calendar event's says more than a generated one
+    /// and is kept. A summary the user regenerates (`replacingTitle`) takes the new title anyway.
+    func applyGeneratedTitle(_ generated: String, replacingTitle: Bool = false) {
+        guard replacingTitle || (titleEditedAt == nil && calendarEventTitle == nil) else { return }
         let trimmed = generated.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty { title = trimmed }
+        guard !trimmed.isEmpty else { return }
+        title = trimmed
+        titleEditedAt = nil
     }
 
     /// The user's own title. An empty name leaves the title as it was.

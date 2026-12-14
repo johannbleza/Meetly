@@ -20,6 +20,14 @@ final class SetupChecks {
         case failed(String)
     }
 
+    /// Claude Code or Codex: installed, and signed in to the user's subscription.
+    enum ToolStatus: Equatable {
+        case checking
+        case notInstalled
+        case signedOut
+        case ready
+    }
+
     static let shared = SetupChecks()
 
     private(set) var microphone: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .audio)
@@ -29,6 +37,7 @@ final class SetupChecks {
     /// The language the speech model is for, by name.
     private(set) var speechLanguage: String?
     private(set) var appleIntelligenceMessage: String? = FoundationModelsClient.availabilityMessage
+    private(set) var tools: [CLIAgent: ToolStatus] = Dictionary(uniqueKeysWithValues: CLIAgent.allCases.map { ($0, .checking) })
     private(set) var isChecking = false
 
     @ObservationIgnored private var activeObserver: NSObjectProtocol?
@@ -51,18 +60,58 @@ final class SetupChecks {
         speech = SFSpeechRecognizer.authorizationStatus()
         calendar = EKEventStore.authorizationStatus(for: .event)
         appleIntelligenceMessage = FoundationModelsClient.availabilityMessage
-        guard speechModel != .downloading else { return }
-        do {
-            let locale = try await speechLocale()
-            speechLanguage = TranscriptionLanguage.name(of: locale.identifier(.bcp47))
-            let status = await AssetInventory.status(forModules: [AppleSpeechChannel.makeLiveTranscriber(locale: locale)])
-            speechModel = status == .installed ? .ready : .notDownloaded
-        } catch {
-            speechModel = .failed(error.localizedDescription)
+        let toolCheck = Task.detached { await Self.toolStatuses() }
+        if speechModel != .downloading {
+            do {
+                let locale = try await speechLocale()
+                speechLanguage = TranscriptionLanguage.name(of: locale.identifier(.bcp47))
+                let status = await AssetInventory.status(forModules: [AppleSpeechChannel.makeLiveTranscriber(locale: locale)])
+                speechModel = status == .installed ? .ready : .notDownloaded
+            } catch {
+                speechModel = .failed(error.localizedDescription)
+            }
         }
+        tools = await toolCheck.value
     }
 
     var hasAI: Bool { appleIntelligenceMessage == nil }
+
+    /// Tools installed with nvm and friends are only on the login shell's PATH.
+    nonisolated private static func toolStatuses() async -> [CLIAgent: ToolStatus] {
+        await CLIEnvironment.loadShellPathIfNeeded()
+        return await withTaskGroup(of: (CLIAgent, ToolStatus).self) { group in
+            for agent in CLIAgent.allCases {
+                group.addTask { (agent, await status(of: agent)) }
+            }
+            var statuses: [CLIAgent: ToolStatus] = [:]
+            for await (agent, status) in group { statuses[agent] = status }
+            return statuses
+        }
+    }
+
+    /// `claude auth status` (JSON with `loggedIn`) and `codex login status` (exit code): both only
+    /// read the sign-in, without network or a prompt.
+    nonisolated private static func status(of agent: CLIAgent) async -> ToolStatus {
+        guard let executable = CLIEnvironment.locate(agent.command) else { return .notInstalled }
+        let arguments = switch agent {
+        case .claude: ["auth", "status", "--json"]
+        case .codex: ["login", "status"]
+        }
+        guard let result = try? await CLIProcessRunner.run(
+            executable: executable,
+            arguments: arguments,
+            environment: CLIEnvironment.processEnvironment(),
+            workingDirectory: FileManager.default.temporaryDirectory,
+            timeout: 15
+        ) else { return .signedOut }
+        switch agent {
+        case .claude:
+            let json = (try? JSONSerialization.jsonObject(with: result.stdout)) as? [String: Any]
+            return json?["loggedIn"] as? Bool == true ? .ready : .signedOut
+        case .codex:
+            return result.exitCode == 0 ? .ready : .signedOut
+        }
+    }
 
     private func speechLocale() async throws -> Locale {
         try await AppleSpeechChannel.resolveLocale(preferred: TranscriptionLanguage.locale(for: AppSettings.transcriptionLanguage))

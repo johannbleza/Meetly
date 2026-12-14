@@ -154,7 +154,7 @@ struct SetupView: View {
                     }
                 }
             }
-            Text("Change the language in Settings ▸ Transcription.")
+            Text("Change the language in Settings ▸ Recording.")
                 .font(.system(size: 12))
                 .foregroundStyle(AppTheme.textSecondary)
         }

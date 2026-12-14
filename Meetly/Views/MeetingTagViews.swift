@@ -5,6 +5,8 @@ import SwiftUI
 struct MeetingTagsRow: View {
     @Environment(\.modelContext) private var modelContext
     let session: MeetingSession
+    /// "+ Tag" can be hidden until the pointer is near; it stays while its picker is open.
+    var showsAddButton = true
     @State private var isAdding = false
 
     var body: some View {
@@ -25,6 +27,8 @@ struct MeetingTagsRow: View {
             }
             .buttonStyle(.plain)
             .clickableCursor()
+            .opacity(showsAddButton || isAdding ? 1 : 0)
+            .allowsHitTesting(showsAddButton || isAdding)
             .help("Add a tag")
             .popover(isPresented: $isAdding, arrowEdge: .bottom) {
                 TagPicker(session: session, suggestions: MeetingTags.all(in: modelContext)) { isAdding = false }

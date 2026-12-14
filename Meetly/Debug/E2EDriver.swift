@@ -154,6 +154,43 @@ final class E2EDriver {
         case "quit":
             NSApplication.shared.terminate(nil)
             return nil
+        case "scrollPage":
+            // scrollPage:<y>: scrolls the main window's tallest scroll view to y points from its top.
+            guard let y = Double(argument) else { throw E2EError("bad y") }
+            func scrollViews(in view: NSView) -> [NSScrollView] {
+                (view as? NSScrollView).map { [$0] } ?? [] + view.subviews.flatMap(scrollViews(in:))
+            }
+            let views = NSApp.windows.filter(\.isVisible).compactMap(\.contentView).flatMap(scrollViews(in:))
+            guard let scrollView = views.max(by: {
+                ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0)
+            }) else { throw E2EError("no scroll view") }
+            scrollView.contentView.scroll(to: NSPoint(x: 0, y: y))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            return "document height \(Int(scrollView.documentView?.frame.height ?? 0))"
+        case "scanScroll":
+            // scanScroll:<from>,<to>,<step>: scrolls the page through the range and lists the
+            // offsets where the page keeps the CPU busy once scrolling has stopped (a layout loop).
+            let parts = argument.split(separator: ",").compactMap { Double($0) }
+            guard parts.count == 3 else { throw E2EError("bad arguments") }
+            var busy: [String] = []
+            var y = parts[0]
+            while y <= parts[1] {
+                _ = try await perform("scrollPage", String(y))
+                try await Task.sleep(for: .milliseconds(150))
+                let before = Double(try await perform("cpu", "") ?? "0") ?? 0
+                try await Task.sleep(for: .milliseconds(300))
+                let after = Double(try await perform("cpu", "") ?? "0") ?? 0
+                if after - before > 0.1 { busy.append("\(Int(y)):\(Int((after - before) / 0.3 * 100))%") }
+                y += parts[2]
+            }
+            return busy.isEmpty ? "idle everywhere" : busy.joined(separator: " ")
+        case "cpu":
+            // cpu: this process's CPU time in seconds, to tell a busy loop from an idle page.
+            var usage = rusage()
+            getrusage(RUSAGE_SELF, &usage)
+            let seconds = Double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec)
+                + Double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1_000_000
+            return String(format: "%.2f", seconds)
         default:
             throw E2EError("unknown command \(name)")
         }

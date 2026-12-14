@@ -62,8 +62,21 @@ private enum SettingsPage: CaseIterable, Hashable {
 struct SettingsView: View {
     @Environment(\.openWindow) private var openSetupWindow
     @State private var page: SettingsPage = .general
+    @State private var transcriptionEngine = AppSettings.transcriptionEngine
+    @State private var whisperModel = AppSettings.whisperModel
+    @State private var identifySpeakers = AppSettings.identifySpeakers
     @State private var transcriptionLanguage = AppSettings.transcriptionLanguage
+    @State private var aiProvider = AppSettings.aiProvider
+    @State private var claudeModel = AppSettings.claudeModel
+    @State private var claudeLiveModel = AppSettings.claudeLiveModel
+    @State private var codexModel = AppSettings.codexModel
+    @State private var codexLiveModel = AppSettings.codexLiveModel
+    @State private var aiWebSearchEnabled = AppSettings.aiWebSearchEnabled
+    @State private var aiFallbackEnabled = AppSettings.aiFallbackEnabled
+    @State private var connectionTest: ConnectionTest = .idle
     @State private var languageChoices: [(code: String, name: String)] = []
+    /// Apple Speech is the engine but has no model for the chosen language (Filipino, say).
+    @State private var appleSpeechLacksLanguage = false
     @State private var myName = AppSettings.myName
     @State private var summaryTemplate = AppSettings.summaryTemplate
     @State private var summaryInstructions = AppSettings.summaryInstructions
@@ -74,7 +87,6 @@ struct SettingsView: View {
     @State private var hideFromScreenShare = AppSettings.hideFromScreenShare
     @State private var captureMeetingAudioByDefault = AppSettings.captureMeetingAudioByDefault
     @State private var saveMeetingAudio = AppSettings.saveMeetingAudio
-    @State private var echoCancellation = AppSettings.echoCancellation
     @State private var savedAudioBytes: Int64?
     @State private var isConfirmingDeleteAudio = false
     @State private var detectMeetings = AppSettings.detectMeetings
@@ -107,6 +119,31 @@ struct SettingsView: View {
             AppSettings.transcriptionLanguage = newValue
             Task { await SetupChecks.shared.refresh() }
         }
+        #if DEBUG
+        .onAppear {
+            // settingsPage:<general|recording|ai|library|shortcuts>
+            E2EDriver.shared.register("settingsPage") { [$page] argument in
+                guard let target = SettingsPage.allCases.first(where: { $0.title.lowercased() == argument }) else {
+                    throw E2EError("unknown page")
+                }
+                $page.wrappedValue = target
+                return nil
+            }
+        }
+        #endif
+        .onChange(of: transcriptionEngine) { _, newValue in AppSettings.transcriptionEngine = newValue }
+        .onChange(of: whisperModel) { _, newValue in AppSettings.whisperModel = newValue }
+        .onChange(of: identifySpeakers) { _, newValue in AppSettings.identifySpeakers = newValue }
+        .onChange(of: aiProvider) { _, newValue in
+            AppSettings.aiProvider = newValue
+            connectionTest = .idle
+        }
+        .onChange(of: claudeModel) { _, newValue in AppSettings.claudeModel = newValue.trimmingCharacters(in: .whitespacesAndNewlines) }
+        .onChange(of: claudeLiveModel) { _, newValue in AppSettings.claudeLiveModel = newValue.trimmingCharacters(in: .whitespacesAndNewlines) }
+        .onChange(of: codexModel) { _, newValue in AppSettings.codexModel = newValue.trimmingCharacters(in: .whitespacesAndNewlines) }
+        .onChange(of: codexLiveModel) { _, newValue in AppSettings.codexLiveModel = newValue.trimmingCharacters(in: .whitespacesAndNewlines) }
+        .onChange(of: aiWebSearchEnabled) { _, newValue in AppSettings.aiWebSearchEnabled = newValue }
+        .onChange(of: aiFallbackEnabled) { _, newValue in AppSettings.aiFallbackEnabled = newValue }
         .onChange(of: myName) { _, newValue in AppSettings.myName = newValue }
         .onChange(of: summaryTemplate) { _, newValue in AppSettings.summaryTemplate = newValue }
         .onChange(of: summaryInstructions) { _, newValue in AppSettings.summaryInstructions = newValue }
@@ -125,7 +162,6 @@ struct SettingsView: View {
         }
         .onChange(of: detectMeetings) { _, newValue in AppSettings.detectMeetings = newValue }
         .onChange(of: saveMeetingAudio) { _, newValue in AppSettings.saveMeetingAudio = newValue }
-        .onChange(of: echoCancellation) { _, newValue in AppSettings.echoCancellation = newValue }
         .onChange(of: autoStopWhenCallEnds) { _, newValue in AppSettings.autoStopWhenCallEnds = newValue }
         .onChange(of: idleRecordingStopMinutes) { _, newValue in AppSettings.idleRecordingStopMinutes = newValue }
     }
@@ -239,24 +275,86 @@ struct SettingsView: View {
     private var recordingPage: some View {
         let checks = SetupChecks.shared
         SettingsGroup {
-            SettingsRow("Language", hint: speechModelHint(checks), hintColor: speechModelHintColor(checks), help: "The language people speak in your meetings. A meeting can use another one from its menu.") {
+            SettingsRow("Speech engine", help: transcriptionEngine.settingsDescription + " Applies from the next recording.") {
+                settingsMenu("Speech engine", selection: $transcriptionEngine) {
+                    ForEach(TranscriptionEngine.allCases) { engine in
+                        Text(engine.label).tag(engine)
+                    }
+                }
+            }
+            if transcriptionEngine == .whisper {
+                SettingsRow(
+                    "Whisper model",
+                    hint: whisperModelHint,
+                    hintColor: WhisperModelStore.shared.lastError == nil ? AppTheme.textSecondary : AppTheme.danger,
+                    help: "Downloaded once and run on this Mac; audio is never uploaded. Base is fastest, Small is balanced, Large v3 is the most accurate but slowest and uses the most power."
+                ) {
+                    HStack(spacing: 10) {
+                        whisperModelStatus
+                        settingsMenu("Whisper model", selection: $whisperModel) {
+                            ForEach(WhisperModel.allCases) { model in
+                                Text(model.label).tag(model)
+                            }
+                        }
+                    }
+                } accessory: {
+                    if WhisperModelStore.shared.isInstalled(whisperModel), WhisperModelStore.shared.installingModel == nil {
+                        SettingsLink("Remove") { WhisperModelStore.shared.remove(whisperModel) }
+                    }
+                }
+            }
+            SettingsRow(
+                "Language",
+                hint: appleSpeechLacksLanguage
+                    ? "Apple Speech can't transcribe \(TranscriptionLanguage.displayName(for: transcriptionLanguage)). Choose Whisper."
+                    : transcriptionEngine == .appleSpeech ? speechModelHint(checks) : nil,
+                hintColor: appleSpeechLacksLanguage ? AppTheme.warning : speechModelHintColor(checks),
+                help: "The language people speak in your meetings. A meeting can use another one from its menu."
+                    + (transcriptionEngine == .appleSpeech ? " Whisper knows more languages, Filipino among them." : "")
+            ) {
                 HStack(spacing: 10) {
-                    speechModelStatus(checks)
+                    if transcriptionEngine == .appleSpeech, !appleSpeechLacksLanguage {
+                        speechModelStatus(checks)
+                            .fixedSize()
+                    }
                     settingsMenu("Language", selection: $transcriptionLanguage) {
                         Text(TranscriptionLanguage.displayName(for: TranscriptionLanguage.system)).tag(TranscriptionLanguage.system)
+                        if transcriptionEngine == .whisper {
+                            Text(TranscriptionLanguage.displayName(for: TranscriptionLanguage.detect)).tag(TranscriptionLanguage.detect)
+                        }
                         Divider()
                         ForEach(languageChoices, id: \.code) { choice in
                             Text(choice.name).tag(choice.code)
                         }
-                        // A language saved by an earlier version that isn't in the list keeps its row.
+                        // A language from the other engine's list, or an earlier version, keeps its row.
                         if transcriptionLanguage != TranscriptionLanguage.system,
+                           transcriptionEngine == .appleSpeech || transcriptionLanguage != TranscriptionLanguage.detect,
                            !languageChoices.contains(where: { $0.code == transcriptionLanguage }) {
                             Text(TranscriptionLanguage.displayName(for: transcriptionLanguage)).tag(transcriptionLanguage)
                         }
                     }
                 }
             }
-            .task { languageChoices = await TranscriptionLanguage.choices() }
+            .task(id: transcriptionEngine) { languageChoices = await TranscriptionLanguage.choices(for: transcriptionEngine) }
+            .task(id: "\(transcriptionEngine)|\(transcriptionLanguage)") {
+                appleSpeechLacksLanguage = transcriptionEngine == .appleSpeech
+                    ? await !TranscriptionLanguage.appleSpeechSupports(transcriptionLanguage) : false
+            }
+            SettingsRow(
+                "Tell speakers apart",
+                hint: speakerModelHint,
+                hintColor: SpeakerModelStore.shared.lastError == nil ? AppTheme.textSecondary : AppTheme.danger,
+                help: "After each meeting, numbers the other people on the call (Speaker 1, Speaker 2…) from its saved meeting audio, on this Mac. Needs Record meeting audio and Keep audio for playback. Click a name in the transcript to rename it."
+            ) {
+                HStack(spacing: 10) {
+                    speakerModelStatus
+                    settingsSwitch("Tell speakers apart", isOn: $identifySpeakers)
+                }
+            } accessory: {
+                if SpeakerModelStore.shared.isInstalled {
+                    SettingsLink("Remove") { SpeakerModelStore.shared.remove() }
+                }
+            }
 
             SettingsRow(
                 "Record meeting audio",
@@ -264,12 +362,6 @@ struct SettingsView: View {
                 help: "At the start of a meeting, macOS asks you to pick what to share, so other people are labeled apart from you. Your microphone is always transcribed."
             ) {
                 settingsSwitch("Record meeting audio", isOn: $captureMeetingAudioByDefault)
-            }
-            SettingsRow(
-                "Echo cancellation",
-                help: "Removes the call's sound from your microphone when it plays through your speakers, so it isn't recorded twice. Not needed with headphones. Applies from the next recording."
-            ) {
-                settingsSwitch("Echo cancellation", isOn: $echoCancellation)
             }
             SettingsRow("Keep audio for playback", hint: savedAudioHint, help: "Keeps each meeting's audio on this Mac so you can play it from the transcript. Deleted with its meeting.") {
                 settingsSwitch("Keep audio for playback", isOn: $saveMeetingAudio)
@@ -356,6 +448,50 @@ struct SettingsView: View {
         return AppTheme.textSecondary
     }
 
+    @ViewBuilder
+    private var whisperModelStatus: some View {
+        let store = WhisperModelStore.shared
+        if store.installingModel == whisperModel {
+            Button("Cancel") { store.cancelInstall() }
+        } else if store.isInstalled(whisperModel) {
+            SettingsStatusDot(text: "Ready", color: AppTheme.success)
+        } else {
+            Button("Download") { store.install(whisperModel) }
+                .disabled(store.installingModel != nil)
+        }
+    }
+
+    private var whisperModelHint: String? {
+        let store = WhisperModelStore.shared
+        if store.installingModel == whisperModel, let phase = store.installPhase {
+            switch phase {
+            case .downloading(let fraction): return "Downloading… \(Int(fraction * 100))%"
+            case .optimizing: return "Optimizing for this Mac…"
+            }
+        }
+        if let error = store.lastError { return error }
+        if !store.isInstalled(whisperModel) { return "Meetings use Apple Speech until it's downloaded" }
+        return nil
+    }
+
+    @ViewBuilder
+    private var speakerModelStatus: some View {
+        let store = SpeakerModelStore.shared
+        if store.isInstalling {
+            Button("Cancel") { store.cancelInstall() }
+        } else if !store.isInstalled {
+            Button("Download") { store.install() }
+        }
+    }
+
+    private var speakerModelHint: String? {
+        let store = SpeakerModelStore.shared
+        if store.isInstalling { return "Downloading… \(Int(store.downloadFraction * 100))%" }
+        if let error = store.lastError { return error }
+        if !store.isInstalled { return "Needs a one-time model download" }
+        return nil
+    }
+
     private var savedAudioHint: String? {
         guard let bytes = savedAudioBytes, bytes > 0 else { return nil }
         return "\(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)) on this Mac"
@@ -386,15 +522,51 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var aiPage: some View {
+        let checks = SetupChecks.shared
         SettingsGroup {
             SettingsRow(
-                "Apple Intelligence",
-                hint: FoundationModelsClient.isAvailable ? nil : FoundationModelsClient.availabilityMessage,
-                help: "Writes live answers, summaries and action items on this Mac. Nothing is sent anywhere."
+                "Provider",
+                hint: providerHint(checks),
+                hintColor: providerIsReady(checks) ? AppTheme.textSecondary : AppTheme.warning,
+                help: aiProvider.settingsDescription + " Writes live answers, summaries and action items."
             ) {
-                FoundationModelsClient.isAvailable
-                    ? SettingsStatusDot(text: "Ready", color: AppTheme.success)
-                    : SettingsStatusDot(text: "Unavailable", color: AppTheme.warning)
+                HStack(spacing: 10) {
+                    providerStatus(checks)
+                    settingsMenu("Provider", selection: $aiProvider) {
+                        ForEach(AIProvider.allCases) { provider in
+                            Text(provider.label).tag(provider)
+                        }
+                    }
+                }
+            } accessory: {
+                SettingsLink(connectionTest == .testing ? "Testing…" : "Test") {
+                    Task { await testConnection() }
+                }
+                .disabled(connectionTest == .testing)
+            }
+            if let agent = aiProvider.cliAgent {
+                SettingsRow("Model", help: "For summaries and questions after a meeting. Custom… takes any model name the tool accepts.") {
+                    ModelPicker(
+                        title: "Model",
+                        value: agent == .claude ? $claudeModel : $codexModel,
+                        choices: agent.modelChoices,
+                        emptyLabel: agent == .claude ? nil : "Codex default"
+                    )
+                }
+                SettingsRow("Model during calls", help: "For questions asked during a call, where a quick answer matters most. Same as above uses the model above.") {
+                    ModelPicker(
+                        title: "Model during calls",
+                        value: agent == .claude ? $claudeLiveModel : $codexLiveModel,
+                        choices: agent.modelChoices,
+                        emptyLabel: "Same as above"
+                    )
+                }
+                SettingsRow("Search the web", help: "Lets \(agent.label) look things up for questions that need current or outside knowledge. Search queries leave your Mac and may carry words from the meeting.") {
+                    settingsSwitch("Search the web", isOn: $aiWebSearchEnabled)
+                }
+                SettingsRow("Fall back when unavailable", help: "If \(agent.label) isn't signed in or is out of usage, use \(agent == .claude ? "Codex" : "Claude"), then Apple Intelligence. The meeting then goes to that tool's company instead.") {
+                    settingsSwitch("Fall back when unavailable", isOn: $aiFallbackEnabled)
+                }
             }
             SettingsRow("Summary template", help: summaryTemplate.guidance + " A meeting can use another template from its menu.") {
                 settingsMenu("Summary template", selection: $summaryTemplate) {
@@ -426,6 +598,58 @@ struct SettingsView: View {
                 .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(AppTheme.bgInput))
             }
             .padding(.vertical, 10)
+        }
+    }
+
+    enum ConnectionTest: Equatable {
+        case idle, testing, passed
+        case failed(String)
+    }
+
+    private func providerIsReady(_ checks: SetupChecks) -> Bool {
+        if let agent = aiProvider.cliAgent { return checks.tools[agent] == .ready || checks.tools[agent] == .checking }
+        return FoundationModelsClient.isAvailable
+    }
+
+    private func providerHint(_ checks: SetupChecks) -> String? {
+        switch connectionTest {
+        case .passed: return "\(aiProvider.label) answered"
+        case .failed(let message): return message
+        case .idle, .testing: break
+        }
+        guard let agent = aiProvider.cliAgent else {
+            return FoundationModelsClient.isAvailable ? "On this Mac" : FoundationModelsClient.availabilityMessage
+        }
+        switch checks.tools[agent] {
+        case .notInstalled: return "Install \(agent == .claude ? "Claude Code" : "the Codex CLI") first"
+        case .signedOut: return "Run `\(agent == .claude ? "claude" : "codex login")` in Terminal to sign in"
+        default: return "Uses your \(agent == .claude ? "Claude" : "ChatGPT") subscription"
+        }
+    }
+
+    @ViewBuilder
+    private func providerStatus(_ checks: SetupChecks) -> some View {
+        if let agent = aiProvider.cliAgent {
+            switch checks.tools[agent] ?? .checking {
+            case .checking: ProgressView().controlSize(.small)
+            case .ready: SettingsStatusDot(text: "Ready", color: AppTheme.success)
+            case .signedOut: SettingsStatusDot(text: "Signed out", color: AppTheme.warning)
+            case .notInstalled: SettingsStatusDot(text: "Not installed", color: AppTheme.warning)
+            }
+        } else if FoundationModelsClient.isAvailable {
+            SettingsStatusDot(text: "Ready", color: AppTheme.success)
+        } else {
+            SettingsStatusDot(text: "Unavailable", color: AppTheme.warning)
+        }
+    }
+
+    private func testConnection() async {
+        connectionTest = .testing
+        do {
+            try await AIService().testConnection()
+            connectionTest = .passed
+        } catch {
+            connectionTest = .failed(error.localizedDescription)
         }
     }
 
@@ -574,10 +798,82 @@ private struct SettingsRow<Control: View, Accessory: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .help(help ?? "")
 
+            // Controls keep their natural size: the title and hint wrap instead, so a status
+            // word or menu can never be squeezed into a letter-per-line column.
             control
+                .fixedSize()
+                .layoutPriority(1)
         }
         .padding(.vertical, 7)
         .frame(minHeight: 40)
+    }
+}
+
+/// A menu of a tool's models, each with what it's good for under its name, plus Custom… for
+/// typing a name that isn't listed. A saved name that isn't in the list (typed earlier, or
+/// retired) shows as custom, so it's never lost.
+private struct ModelPicker: View {
+    let title: String
+    @Binding var value: String
+    let choices: [CLIAgent.ModelChoice]
+    /// The label for an empty value (the tool's default), or nil if empty isn't offered.
+    let emptyLabel: String?
+
+    @State private var isCustom = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if isCustom {
+                TextField("Model name", text: $value)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 140)
+            }
+            Menu {
+                if let emptyLabel {
+                    item(emptyLabel, detail: nil, isOn: !isCustom && value.isEmpty) { select("") }
+                }
+                ForEach(choices) { choice in
+                    item(choice.label, detail: choice.detail, isOn: !isCustom && value == choice.id) { select(choice.id) }
+                }
+                Divider()
+                item("Custom…", detail: "Type any model name the tool accepts", isOn: isCustom) { isCustom = true }
+            } label: {
+                Text(currentLabel)
+            }
+            .menuStyle(.button)
+            .fixedSize()
+            .accessibilityLabel(title)
+        }
+        .onAppear { isCustom = Self.isCustom(value, choices: choices, allowsEmpty: emptyLabel != nil) }
+        .onChange(of: choices) { _, newChoices in
+            isCustom = Self.isCustom(value, choices: newChoices, allowsEmpty: emptyLabel != nil)
+        }
+    }
+
+    private var currentLabel: String {
+        if isCustom { return "Custom" }
+        if value.isEmpty, let emptyLabel { return emptyLabel }
+        return choices.first { $0.id == value }?.label ?? value
+    }
+
+    private func select(_ id: String) {
+        isCustom = false
+        value = id
+    }
+
+    /// A checkable menu item; the second text is the item's subtitle.
+    private func item(_ label: String, detail: String?, isOn: Bool, action: @escaping () -> Void) -> some View {
+        Toggle(isOn: Binding(get: { isOn }, set: { _ in action() })) {
+            Text(label)
+            if let detail {
+                Text(detail)
+            }
+        }
+    }
+
+    private static func isCustom(_ value: String, choices: [CLIAgent.ModelChoice], allowsEmpty: Bool) -> Bool {
+        if value.isEmpty { return !allowsEmpty }
+        return !choices.contains { $0.id == value }
     }
 }
 
@@ -590,9 +886,12 @@ private struct SettingsStatusDot: View {
         HStack(spacing: 5) {
             Circle().fill(color).frame(width: 6, height: 6)
             Text(text)
+                .lineLimit(1)
         }
         .font(.system(size: 12))
         .foregroundStyle(color)
+        // Never squeezed by a wide menu beside it.
+        .fixedSize()
     }
 }
 

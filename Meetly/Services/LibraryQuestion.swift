@@ -87,7 +87,7 @@ enum LibraryContextBuilder {
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private static func score(_ session: MeetingSession, keywords: Set<String>) -> Int {
+    static func score(_ session: MeetingSession, keywords: Set<String>) -> Int {
         guard !keywords.isEmpty else { return 0 }
         var score = 5 * keywords.intersection(words(in: session.title ?? "")).count
         if let summary = session.summary {
@@ -106,7 +106,7 @@ enum LibraryContextBuilder {
         words(in: question).subtracting(stopWords)
     }
 
-    private static func words(in text: String) -> Set<String> {
+    static func words(in text: String) -> Set<String> {
         Set(text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.count >= 3 })
     }
 

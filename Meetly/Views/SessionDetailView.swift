@@ -50,6 +50,9 @@ struct SessionDetailView: View {
     @State private var renamingSpeakerKey: String?
     @State private var speakerNameDraft = ""
     @FocusState private var isSearchFocused: Bool
+    /// The search field shows once asked for (the icon or ⌘F) and folds away when left empty.
+    @State private var isSearchOpen = false
+    @State private var isHeaderHovered = false
 
     private static let columnWidth = AppTheme.pageMaxWidth
     /// A file is being dragged over the page.
@@ -61,8 +64,8 @@ struct SessionDetailView: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     header
                     tabBar
-                        .padding(.top, 22)
-                        .padding(.bottom, 24)
+                        .padding(.top, 20)
+                        .padding(.bottom, 20)
                     TranscriptionJobBanner(sessionID: session.id)
                     // Each tab slides across instead of crossfading over the last one. Applied
                     // to the tab's views one by one (a Group), so the transcript stays lazy.
@@ -99,6 +102,7 @@ struct SessionDetailView: View {
         .onChange(of: showsTranslation) { _, _ in loadTranscriptRows() }
         .onChange(of: session.translationLanguage) { _, _ in loadTranscriptRows() }
         .onChange(of: session.speakerNamesJSON) { _, _ in loadTranscriptRows() }
+        .onChange(of: session.speakersIdentifiedAt) { _, _ in loadTranscriptRows() }
         .alert("Rename \(renamingSpeakerKey.map { session.speakerName(for: $0) } ?? "")", isPresented: Binding(
             get: { renamingSpeakerKey != nil },
             set: { if !$0 { renamingSpeakerKey = nil } }
@@ -120,6 +124,17 @@ struct SessionDetailView: View {
         .onAppear {
             configureControllers()
             loadTranscriptRows()
+            #if DEBUG
+            // regenerate: the open meeting's Regenerate, through its page's own controller.
+            E2EDriver.shared.register("regenerate") { _ in
+                guard let controller = summaryController else { throw E2EError("no summary controller") }
+                controller.start()
+                try await Task.sleep(for: .milliseconds(200))
+                while controller.isGenerating { try await Task.sleep(for: .milliseconds(200)) }
+                if let error = controller.errorMessage { throw E2EError(error) }
+                return session.displayTitle
+            }
+            #endif
         }
         .onChange(of: session.endedAt) { _, _ in
             // A continued meeting gains segments under the same ID.
@@ -133,6 +148,7 @@ struct SessionDetailView: View {
             searchText = ""
             appliedQuery = ""
             isSearchFocused = false
+            isSearchOpen = false
             didCopyTranscript = false
             loadTranscriptRows()
         }
@@ -177,17 +193,24 @@ struct SessionDetailView: View {
             if !session.attendees.isEmpty {
                 AttendeesLine(attendees: session.attendees)
             }
-            MeetingTagsRow(session: session)
+            // An untagged meeting has its "+ Tag" on the date line instead (`metadataLine`), so
+            // the hidden button leaves no empty row under the title.
+            if !session.tagList.isEmpty {
+                MeetingTagsRow(session: session, showsAddButton: isHeaderHovered)
+            }
         }
+        .contentShape(Rectangle())
+        .onHover { isHeaderHovered = $0 }
+        .animation(.easeOut(duration: 0.12), value: isHeaderHovered)
     }
 
     private var metadataLine: some View {
         HStack(spacing: 6) {
             Text(session.startedAt.formatted(.dateTime.weekday(.wide).month(.abbreviated).day()))
-            Text("•")
+            Text("·")
             Text(session.startedAt.formatted(date: .omitted, time: .shortened))
             if let duration = shortDuration {
-                Text("•")
+                Text("·")
                 Text(duration)
             }
             if session.isArchivedValue {
@@ -198,8 +221,13 @@ struct SessionDetailView: View {
                     .background(Capsule().fill(AppTheme.bgInput))
                     .padding(.leading, 4)
             }
+            // "+ Tag" only while the pointer is over the header.
+            if session.tagList.isEmpty {
+                MeetingTagsRow(session: session, showsAddButton: isHeaderHovered)
+                    .padding(.leading, 6)
+            }
         }
-        .font(.system(size: 13))
+        .font(.system(size: 12))
         .foregroundStyle(AppTheme.textSecondary)
         .lineLimit(1)
     }
@@ -214,9 +242,16 @@ struct SessionDetailView: View {
     private var headerActions: some View {
         MeetingShareButton(
             session: session,
+            isSearchOpen: isSearchOpen || isSearching,
+            onSearch: { isSearchOpen || isSearching ? closeSearch() : openSearch() },
             onRename: { isEditingTitle = true },
             onRetranscribe: canRetranscribe ? { isRetranscribing = true } : nil,
+            onIdentifySpeakers: canRetranscribe && SpeakerModelStore.shared.isInstalled
+                && session.segments.contains(where: { $0.speaker == .other })
+                ? { TranscriptionJobs.shared.identifySpeakers(session) } : nil,
             onSetTemplate: isMeetingInUse ? nil : { template in setSummaryTemplate(template) },
+            onRegenerateSummary: !isMeetingInUse && summaryController?.canGenerate == true
+                ? { regenerateSummary() } : nil,
             onSetLanguage: { language in
                 let app = AppSettings.transcriptionLanguage
                 session.transcriptionLanguage = language == app ? nil : language
@@ -234,27 +269,44 @@ struct SessionDetailView: View {
     // MARK: Tabs
 
     private var tabBar: some View {
-        HStack(spacing: 12) {
-            AppSegmentedControl(
-                selection: Binding { selectedTab } set: { selectTab($0) },
-                segments: DetailTab.allCases.map { tab in
-                    .init(value: tab, title: tab.title, badge: tabBadge(tab))
-                },
-                height: 32,
-                animation: nil
-            )
+        HStack(spacing: 20) {
+            ForEach(DetailTab.allCases, id: \.self) { tab in
+                DetailTextTab(title: tab.title, badge: tabBadge(tab), isSelected: tab == selectedTab) {
+                    selectTab(tab)
+                }
+            }
             Spacer(minLength: 0)
-            AppSearchField(
-                text: $searchText,
-                placeholder: "Search in meeting",
-                accessory: isSearching ? String(matchCount) : nil,
-                isFocused: $isSearchFocused
-            )
-            .frame(maxWidth: 220)
-            .help("Search in meeting (⌘F)")
-            .accessibilityLabel("Search in meeting")
-            .accessibilityHint("Finds keywords in the summary, transcript, and Ask AI history. Press Command F to focus.")
+            if isSearchOpen || !searchText.isEmpty {
+                AppSearchField(
+                    text: $searchText,
+                    placeholder: "Search in meeting",
+                    accessory: isSearching ? String(matchCount) : nil,
+                    isFocused: $isSearchFocused
+                )
+                .frame(maxWidth: 220)
+                .help("Search in meeting (⌘F)")
+                .accessibilityLabel("Search in meeting")
+                .accessibilityHint("Finds keywords in the summary, transcript, and Ask AI history. Press Command F to focus.")
+                .transition(.opacity.combined(with: .move(edge: .trailing)))
+            }
         }
+        .frame(height: 28)
+        .animation(AppMotion.content, value: isSearchOpen || !searchText.isEmpty)
+        .onChange(of: isSearchFocused) { _, focused in
+            if !focused, searchText.isEmpty { isSearchOpen = false }
+        }
+    }
+
+    private func openSearch() {
+        isSearchOpen = true
+        // Focused on the next update, once the field exists.
+        DispatchQueue.main.async { isSearchFocused = true }
+    }
+
+    private func closeSearch() {
+        searchText = ""
+        isSearchFocused = false
+        isSearchOpen = false
     }
 
     /// Sets the slide direction first, then switches, so the old tab leaves toward the side the
@@ -280,7 +332,9 @@ struct SessionDetailView: View {
         } else {
             switch selectedTab {
             case .summary:
-                summaryTab
+                // One lazy child, not one per section: tall sections loading and unloading at
+                // the scroll edge kept the lazy stack re-measuring itself.
+                VStack(alignment: .leading, spacing: 0) { summaryTab }
             case .transcript:
                 transcriptTab
             case .askAI:
@@ -334,23 +388,11 @@ struct SessionDetailView: View {
 
         if !matchingKeyPoints.isEmpty {
             SummarySectionHeading(title: "Key Points")
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(matchingKeyPoints, id: \.self) { point in
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Circle()
-                            .fill(AppTheme.textSecondary)
-                            .frame(width: 5, height: 5)
-                            .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 4 }
-                        HighlightedText(text: point, query: keywordQuery, font: .system(size: 15))
-                            .lineSpacing(3)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
+            BulletList(lines: matchingKeyPoints, query: keywordQuery)
         }
 
-        SymbolListSection(title: "Decisions", systemImage: "checkmark.seal", lines: matching(session.summary?.decisionList ?? []), query: keywordQuery)
-        SymbolListSection(title: "Open Questions", systemImage: "questionmark.circle", lines: matching(session.summary?.openQuestionList ?? []), query: keywordQuery)
+        SymbolListSection(title: "Decisions", lines: matching(session.summary?.decisionList ?? []), query: keywordQuery)
+        SymbolListSection(title: "Open Questions", lines: matching(session.summary?.openQuestionList ?? []), query: keywordQuery)
 
         if !isSearching, let summary = session.summary {
             SummaryFooter(
@@ -359,7 +401,7 @@ struct SessionDetailView: View {
                 controller: summaryController,
                 onEdit: { beginEditingSummary(addingActionItem: false) }
             )
-            .padding(.top, 32)
+            .padding(.top, 28)
         }
     }
 
@@ -560,7 +602,7 @@ struct SessionDetailView: View {
 
     private var keyboardShortcuts: some View {
         ZStack {
-            Button("Find in Meeting") { isSearchFocused = true }
+            Button("Find in Meeting") { openSearch() }
                 .keyboardShortcut("f", modifiers: .command)
             ForEach(Array(DetailTab.allCases.enumerated()), id: \.element) { index, tab in
                 Button(tab.title) { selectTab(tab) }
@@ -717,6 +759,20 @@ struct SessionDetailView: View {
     }
 
     /// A new template rewrites the summary in it, after asking if the summary was edited by hand.
+    /// The ⋯ menu's Regenerate Summary: like the footer's Regenerate, asking first if it was edited.
+    private func regenerateSummary() {
+        if session.summary?.editedAt != nil {
+            let alert = NSAlert()
+            alert.messageText = "Regenerate the summary?"
+            alert.informativeText = "Regenerating replaces the summary, key points and action items, including your edits."
+            alert.addButton(withTitle: "Regenerate")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        selectTab(.summary)
+        summaryController?.start()
+    }
+
     private func setSummaryTemplate(_ template: SummaryTemplate) {
         session.summaryTemplate = template == AppSettings.summaryTemplate ? nil : template.rawValue
         try? modelContext.save()
@@ -765,10 +821,15 @@ struct SessionDetailView: View {
 private struct MeetingShareButton: View {
     @Environment(\.modelContext) private var modelContext
     let session: MeetingSession
+    var isSearchOpen = false
+    var onSearch: (() -> Void)?
     var onRename: (() -> Void)?
     /// Nil when there's no saved audio, or it's recording or already transcribing.
     var onRetranscribe: (() -> Void)?
+    var onIdentifySpeakers: (() -> Void)?
     var onSetTemplate: ((SummaryTemplate) -> Void)?
+    /// Nil while it can't be written: recording, no transcript, AI unavailable or already writing.
+    var onRegenerateSummary: (() -> Void)?
     var onSetLanguage: ((String) -> Void)?
     var onExport: (() -> Void)?
     var onArchive: (() -> Void)?
@@ -778,7 +839,17 @@ private struct MeetingShareButton: View {
     @State private var languageChoices: [(code: String, name: String)] = []
 
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 2) {
+            if let onSearch {
+                Button(action: onSearch) {
+                    HeaderIcon(systemImage: "magnifyingglass", isActive: isSearchOpen)
+                }
+                .buttonStyle(.plain)
+                .clickableCursor()
+                .help("Search in meeting (⌘F)")
+                .accessibilityLabel("Search in meeting")
+            }
+
             ShareLink(
                 item: MeetingMarkdownShareItem(
                     sessionID: session.persistentModelID,
@@ -787,23 +858,12 @@ private struct MeetingShareButton: View {
                 subject: Text(session.displayTitle),
                 preview: SharePreview(session.displayTitle)
             ) {
-                HStack(spacing: 6) {
-                    Image(systemName: "link")
-                        .font(.system(size: 11, weight: .semibold))
-                    Text("Share")
-                }
-                .padding(.leading, 12)
-                .padding(.trailing, 10)
-                .frame(height: 30)
-                .contentShape(Rectangle())
+                HeaderIcon(systemImage: "square.and.arrow.up")
             }
             .buttonStyle(.plain)
             .clickableCursor()
             .help("Share this meeting as Markdown")
-
-            Rectangle()
-                .fill(AppTheme.border)
-                .frame(width: 1, height: 30)
+            .accessibilityLabel("Share")
 
             Menu {
                 if let onRename {
@@ -811,6 +871,11 @@ private struct MeetingShareButton: View {
                 }
                 Button("Re-transcribe…") { onRetranscribe?() }
                     .disabled(onRetranscribe == nil)
+                Button("Identify Speakers") { onIdentifySpeakers?() }
+                    .disabled(onIdentifySpeakers == nil)
+                    .help(SpeakerModelStore.shared.isInstalled
+                          ? "Tell the people on the call apart from the saved meeting audio"
+                          : "Download speaker identification in Settings ▸ Recording")
                 if let onSetLanguage {
                     Menu("Transcription Language") {
                         languageItem("Same as Settings (\(TranscriptionLanguage.displayName(for: AppSettings.transcriptionLanguage)))", AppSettings.transcriptionLanguage, isOn: session.transcriptionLanguage == nil, onSetLanguage)
@@ -820,6 +885,8 @@ private struct MeetingShareButton: View {
                         }
                     }
                 }
+                Button(session.summary == nil ? "Generate Summary" : "Regenerate Summary") { onRegenerateSummary?() }
+                    .disabled(onRegenerateSummary == nil)
                 Menu("Summary Template") {
                     let current = SummaryTemplate.resolved(session.summaryTemplate)
                     ForEach(SummaryTemplate.allCases) { template in
@@ -831,6 +898,7 @@ private struct MeetingShareButton: View {
                     }
                 }
                 .disabled(onSetTemplate == nil)
+                TagsMenu(session: session)
                 Divider()
                 Button("Copy Summary") {
                     MeetingMarkdownExporter.copyToPasteboard(MeetingMarkdownExporter.summaryMarkdown(for: session))
@@ -861,10 +929,7 @@ private struct MeetingShareButton: View {
                     Button("Delete", role: .destructive, action: onDelete)
                 }
             } label: {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 10, weight: .semibold))
-                    .frame(width: 30, height: 30)
-                    .contentShape(Rectangle())
+                HeaderIcon(systemImage: "ellipsis")
             }
             .menuStyle(.button)
             .buttonStyle(.plain)
@@ -873,12 +938,25 @@ private struct MeetingShareButton: View {
             .fixedSize()
             .accessibilityLabel("More meeting actions")
         }
-        .font(.system(size: 13, weight: .medium))
-        .foregroundStyle(AppTheme.textPrimary)
-        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(AppTheme.bgSidebar))
-        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(AppTheme.border, lineWidth: 1))
         .fixedSize()
-        .task { languageChoices = await TranscriptionLanguage.choices() }
+        .task { languageChoices = await TranscriptionLanguage.choices(for: AppSettings.transcriptionEngine) }
+    }
+}
+
+/// A quiet 28 pt icon in the meeting header: gray, with a soft fill on hover.
+private struct HeaderIcon: View {
+    let systemImage: String
+    var isActive = false
+    @State private var isHovered = false
+
+    var body: some View {
+        Image(systemName: systemImage)
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(isHovered || isActive ? AppTheme.textPrimary : AppTheme.textSecondary)
+            .frame(width: 28, height: 28)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(isHovered || isActive ? AppTheme.bgInput : .clear))
+            .contentShape(Rectangle())
+            .onHover { isHovered = $0 }
     }
 }
 
@@ -908,15 +986,109 @@ private enum DetailTab: CaseIterable, Hashable {
     }
 }
 
-private struct SummarySectionHeading: View {
+private struct SummarySectionHeading<Accessory: View>: View {
     let title: String
+    @ViewBuilder var accessory: Accessory
 
     var body: some View {
-        Text(title)
-            .font(.system(size: 20, weight: .semibold))
-            .foregroundStyle(AppTheme.textPrimary)
-            .padding(.top, 32)
-            .padding(.bottom, 12)
+        // Centered rather than on the baseline, like `BulletList`.
+        HStack(alignment: .center, spacing: 14) {
+            Text(title.uppercased())
+                .font(.system(size: 11, weight: .semibold))
+                .tracking(0.7)
+                .foregroundStyle(AppTheme.textSecondary)
+            accessory
+        }
+        .padding(.top, 28)
+        .padding(.bottom, 10)
+    }
+}
+
+extension SummarySectionHeading where Accessory == EmptyView {
+    init(title: String) {
+        self.init(title: title) { EmptyView() }
+    }
+}
+
+/// A plain text button: gray, brighter on hover. The meeting page's actions use it instead of
+/// boxed buttons so they don't compete with the summary.
+private struct TextLinkButton: View {
+    let title: String
+    var systemImage: String?
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                if let systemImage {
+                    Image(systemName: systemImage).font(.system(size: 10, weight: .semibold))
+                }
+                Text(title)
+            }
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(isHovered ? AppTheme.textPrimary : AppTheme.textSecondary)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .clickableCursor()
+        .onHover { isHovered = $0 }
+        .fixedSize()
+    }
+}
+
+/// Summary, Transcript, Ask AI: words, the open one bright and semibold.
+private struct DetailTextTab: View {
+    let title: String
+    var badge: Int?
+    let isSelected: Bool
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Text(title)
+                    .font(.system(size: 14, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? AppTheme.ink : (isHovered ? AppTheme.textPrimary : AppTheme.textSecondary))
+                if let badge {
+                    Text(String(badge))
+                        .font(.system(size: 11, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(AppTheme.textSecondary)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .clickableCursor()
+        .onHover { isHovered = $0 }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+/// Key points, decisions and open questions: one small dot per line.
+private struct BulletList: View {
+    let lines: [String]
+    var query: String = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                // Top-aligned with a fixed offset, not by the first baseline: the text is
+                // selectable, and asking selectable text for its baseline could keep SwiftUI
+                // laying the page out forever (the meeting page froze on Key Points).
+                HStack(alignment: .top, spacing: 10) {
+                    Circle()
+                        .fill(AppTheme.textSecondary)
+                        .frame(width: 4, height: 4)
+                        .padding(.top, 7)
+                    HighlightedText(text: line, query: query, font: .system(size: 15))
+                        .lineSpacing(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
     }
 }
 
@@ -968,16 +1140,17 @@ private struct SummaryFooter: View {
                     .font(.system(size: 12))
                     .foregroundStyle(AppTheme.danger)
             }
-            HStack(spacing: 10) {
+            HStack(spacing: 14) {
                 Text(footerText)
                     .font(.system(size: 12))
                     .foregroundStyle(AppTheme.textSecondary)
-                DetailPillButton(title: "Edit", systemImage: "pencil", action: onEdit)
+                TextLinkButton(title: "Edit", action: onEdit)
                     .disabled(controller?.isGenerating ?? false)
                 if let controller {
                     GenerateButton(
                         title: "Regenerate",
                         isGenerating: controller.isGenerating,
+                        isLink: true,
                         isEnabled: controller.canGenerate,
                         confirmation: editedAt == nil ? nil : "Regenerating replaces the summary, key points and action items, including your edits.",
                         onStop: controller.cancel
@@ -991,9 +1164,9 @@ private struct SummaryFooter: View {
 
     private var footerText: String {
         if let editedAt {
-            return "Summary edited \(editedAt.formatted(.relative(presentation: .named)))"
+            return "Edited \(editedAt.formatted(.relative(presentation: .named)))"
         }
-        return "Summary generated \(generatedAt.formatted(.relative(presentation: .named)))"
+        return "Generated \(generatedAt.formatted(.relative(presentation: .named)))"
     }
 }
 
@@ -1002,6 +1175,8 @@ private struct GenerateButton: View {
     let title: String
     let isGenerating: Bool
     var isProminent = false
+    /// Gray text instead of a boxed button.
+    var isLink = false
     let isEnabled: Bool
     /// Asked first, when generating would replace something the user wrote.
     var confirmation: String?
@@ -1012,12 +1187,22 @@ private struct GenerateButton: View {
     @State private var isConfirming = false
 
     var body: some View {
-        DetailPillButton(
-            title: isGenerating ? (isHovered ? "Stop Generating" : "Generating…") : title,
-            systemImage: isGenerating && isHovered ? "stop.fill" : "text.append",
-            isProminent: isProminent,
-            action: isGenerating ? onStop : start
-        )
+        Group {
+            if isLink {
+                TextLinkButton(
+                    title: isGenerating ? (isHovered ? "Stop Generating" : "Generating…") : title,
+                    systemImage: isGenerating && isHovered ? "stop.fill" : nil,
+                    action: isGenerating ? onStop : start
+                )
+            } else {
+                DetailPillButton(
+                    title: isGenerating ? (isHovered ? "Stop Generating" : "Generating…") : title,
+                    systemImage: isGenerating && isHovered ? "stop.fill" : "text.append",
+                    isProminent: isProminent,
+                    action: isGenerating ? onStop : start
+                )
+            }
+        }
         .onHover { isHovered = $0 }
         .confirmationDialog("Replace your edits?", isPresented: $isConfirming) {
             Button("\(title)", role: .destructive, action: action)
@@ -1048,47 +1233,61 @@ private struct SessionActionItemsSection: View {
     var ownerCandidates: [String] = []
     var onAddItem: (() -> Void)?
 
+    @State private var isHovered = false
+
     var body: some View {
-        SummarySectionHeading(title: "Action Items")
-        VStack(alignment: .leading, spacing: 12) {
-            if items.isEmpty {
-                Text("No action items yet.")
-                    .font(.system(size: 14))
-                    .foregroundStyle(AppTheme.textSecondary)
-            } else {
-                VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 0) {
+            SummarySectionHeading(title: "Action Items") { actions }
+            VStack(alignment: .leading, spacing: 10) {
+                if items.isEmpty {
+                    Text("No action items yet.")
+                        .font(.system(size: 14))
+                        .foregroundStyle(AppTheme.textSecondary)
+                } else {
                     ForEach(items, id: \.persistentModelID) { item in
                         ActionItemRow(item: item, highlightQuery: highlightQuery, ownerCandidates: ownerCandidates) {
                             controller?.toggleCompletion(for: item)
                         }
                     }
                 }
-            }
-
-            if !isSearching, let controller {
-                if let errorMessage = controller.errorMessage {
+                if !isSearching, let errorMessage = controller?.errorMessage {
                     Text(errorMessage)
                         .font(.system(size: 12))
                         .foregroundStyle(AppTheme.danger)
                 }
-                HStack(spacing: 8) {
-                    if let onAddItem {
-                        DetailPillButton(title: "Add Item", systemImage: "plus", action: onAddItem)
-                            .disabled(controller.isGenerating)
-                    }
-                    GenerateButton(
-                        title: items.isEmpty ? "Generate Action Items" : "Regenerate Action Items",
-                        isGenerating: controller.isGenerating,
-                        isEnabled: controller.canGenerate,
-                        confirmation: isEdited && !items.isEmpty ? "Regenerating replaces the action items, including the ones you added or changed." : nil,
-                        onStop: controller.cancel
-                    ) {
-                        controller.start()
-                    }
-                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
+        .animation(.easeOut(duration: 0.12), value: isHovered)
+    }
+
+    /// Add and Regenerate beside the heading, shown while the pointer is over the section (always
+    /// when there are no items yet, or while generating, so the state and Stop stay in view).
+    @ViewBuilder
+    private var actions: some View {
+        if !isSearching, let controller {
+            let showsAlways = items.isEmpty || controller.isGenerating
+            HStack(spacing: 12) {
+                if let onAddItem {
+                    TextLinkButton(title: "Add", systemImage: "plus", action: onAddItem)
+                        .disabled(controller.isGenerating)
+                }
+                GenerateButton(
+                    title: items.isEmpty ? "Generate" : "Regenerate",
+                    isGenerating: controller.isGenerating,
+                    isLink: true,
+                    isEnabled: controller.canGenerate,
+                    confirmation: isEdited && !items.isEmpty ? "Regenerating replaces the action items, including the ones you added or changed." : nil,
+                    onStop: controller.cancel
+                ) {
+                    controller.start()
+                }
+            }
+            .opacity(showsAlways || isHovered ? 1 : 0)
+            .allowsHitTesting(showsAlways || isHovered)
+        }
     }
 }
 
@@ -1237,25 +1436,13 @@ private struct TranscriptRowView: View, Equatable {
 /// Decisions and Open Questions: a heading and one line per item with a symbol. Hidden when empty.
 private struct SymbolListSection: View {
     let title: String
-    let systemImage: String
     let lines: [String]
     var query: String = ""
 
     var body: some View {
         if !lines.isEmpty {
             SummarySectionHeading(title: title)
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                    HStack(alignment: .firstTextBaseline, spacing: 9) {
-                        Image(systemName: systemImage)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(AppTheme.textSecondary)
-                        HighlightedText(text: line, query: query, font: .system(size: 15))
-                            .lineSpacing(3)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
+            BulletList(lines: lines, query: query)
         }
     }
 }
@@ -1297,10 +1484,9 @@ private struct ActionItemRow: View {
                 .textSelection(.enabled)
                 .multilineTextAlignment(.leading)
                 if let assignment = item.assignmentText {
-                    Label(assignment, systemImage: item.isOverdue ? "exclamationmark.circle" : "person.crop.circle")
+                    Text(assignment)
                         .font(.system(size: 12))
                         .foregroundStyle(item.isOverdue ? AppTheme.danger : AppTheme.textSecondary)
-                        .labelStyle(.titleAndIcon)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
